@@ -509,54 +509,130 @@ function openFeesSettings() {
 }
 
 // ============================================================
-// LOGO MANAGEMENT
+// LOGO & BRAND MANAGEMENT (الشعار + ألوان الهوية + الخط)
 // ============================================================
+Brand.init();
+let brandSaved = null;   // الهوية المحفوظة: { on, p, s, a, ex, font, logo, bg }
+let brandDraft = null;   // مسودة أثناء التعديل في الشاشة
+const BRAND_GOLD = ['#e5a91c', '#c7931c', '#e6c84f'];
+
 function loadLogo() {
-    const saved = localStorage.getItem('platepro_logo');
-    if (saved) {
-        businessLogo = saved;
-        updateLogoUI();
-    }
+    brandSaved = Brand.load();
+    let legacy = null;
+    try { legacy = localStorage.getItem('platepro_logo'); } catch (e) {}
+    businessLogo = (brandSaved && brandSaved.logo) || legacy || null;
+    Brand.apply(brandSaved);
+    updateLogoUI();
 }
 
 function updateLogoUI() {
     const container = document.getElementById('bizLogoContainer');
     const customerContainer = document.getElementById('customerLogoContainer');
-    if (businessLogo) {
-        container.innerHTML = `<img src="${safeImg(businessLogo)}" class="logo-img" alt="Logo">`;
-        customerContainer.innerHTML = `<img src="${safeImg(businessLogo)}" class="logo-img" alt="Logo">`;
-    } else {
-        container.innerHTML = '';
-        customerContainer.innerHTML = '';
-    }
+    const html = businessLogo ? `<img src="${safeImg(businessLogo)}" class="logo-img" alt="Logo">` : '';
+    if (container) container.innerHTML = html;
+    if (customerContainer) customerContainer.innerHTML = html;
 }
 
-function openLogoSettings() {
-    document.getElementById('logoInput').value = '';
-    document.getElementById('logoPreview').style.display = 'none';
-    document.getElementById('removeLogoBtn').style.display = businessLogo ? 'inline-flex' : 'none';
-    document.getElementById('logoError').textContent = '';
-    if (businessLogo) {
-        document.getElementById('logoPreviewImg').src = businessLogo;
-        document.getElementById('logoPreview').style.display = 'block';
+// ---- مزامنة الهوية مع السيرفر (عشان تظهر على كل الأجهزة وصفحة العميل) ----
+async function brandPushRemote() {
+    if (!brandSaved || !navigator.onLine || !currentUser || !business || !supabaseClient || !hasPermission('settings')) return;
+    const { error } = await supabaseClient.from('businesses').update({ brand: brandSaved }).eq('id', business.id);
+    if (error) showToast(t('brand_sync_fail'), 'error');
+}
+async function brandPullRemote(ref) {
+    if (!ref || !supabaseClient || !navigator.onLine) return false;
+    try {
+        const d = Brand.validate(await rpc('brand_get', { p_ref: ref }));
+        if (!d) return false;
+        brandSaved = d; Brand.store(d);
+        if (d.logo) { businessLogo = d.logo; try { localStorage.setItem('platepro_logo', d.logo); } catch (e) {} }
+        Brand.apply(d); updateLogoUI();
+        return true;
+    } catch (e) { return false; }
+}
+// بعد دخول الموظف: نسحب الهوية، ولو السيرفر ماعندوش هوية والجهاز عنده واحدة نرفعها مرة واحدة
+async function brandSyncAfterLogin() {
+    const got = await brandPullRemote(business && business.code);
+    if (!got && brandSaved && hasPermission('settings')) brandPushRemote();
+    else if (!got && !brandSaved && businessLogo && hasPermission('settings')) {
+        brandSaved = Brand.validate({ on: false, font: 'cairo', logo: businessLogo }); Brand.store(brandSaved); brandPushRemote();
     }
+    if (got) renderSettings();
+}
+
+// ---- شاشة تعديل الشعار ----
+function brandReadDraftFromSheet() {
+    brandDraft.on = document.getElementById('autoThemeFromLogo').checked;
+    brandDraft.p = document.getElementById('brandP').value;
+    brandDraft.s = document.getElementById('brandS').value;
+    brandDraft.a = document.getElementById('brandA').value;
+    brandDraft.font = document.getElementById('brandFont').value;
+}
+function brandPreview() {
+    if (!brandDraft) return;
+    brandReadDraftFromSheet();
+    document.getElementById('brandOptions').hidden = !brandDraft.on;
+    const f = Brand.FONTS[brandDraft.font] || Brand.FONTS.cairo;
+    document.getElementById('brandFontSample').style.fontFamily = "'" + f.fam + "','Cairo',sans-serif";
+    Brand.apply(Brand.validate(brandDraft));
+}
+function brandSyncSheet() {
+    const prev = document.getElementById('logoPreview'), img = document.getElementById('logoPreviewImg');
+    if (brandDraft.logo) { img.src = safeImg(brandDraft.logo); prev.style.display = 'block'; } else { img.removeAttribute('src'); prev.style.display = 'none'; }
+    document.getElementById('removeLogoBtn').style.display = brandDraft.logo ? 'inline-flex' : 'none';
+    document.getElementById('autoThemeFromLogo').checked = !!brandDraft.on;
+    document.getElementById('brandP').value = brandDraft.p;
+    document.getElementById('brandS').value = brandDraft.s;
+    document.getElementById('brandA').value = brandDraft.a;
+    document.getElementById('brandFont').value = brandDraft.font;
+    brandPreview();
+}
+function openLogoSettings() {
+    brandDraft = Object.assign({ on: !brandSaved, font: 'cairo', p: BRAND_GOLD[0], s: BRAND_GOLD[1], a: BRAND_GOLD[2] }, brandSaved || {});
+    if (!brandDraft.logo && businessLogo) brandDraft.logo = businessLogo;
+    document.getElementById('logoInput').value = '';
+    document.getElementById('logoError').textContent = '';
+    brandSyncSheet();
     openSheet('settingsLogoOverlay');
 }
+function brandResetColors() {
+    if (!brandDraft) return;
+    const use = c => { brandDraft.p = c[0]; brandDraft.s = c[1]; brandDraft.a = c[2]; brandSyncSheet(); };
+    if (brandDraft.ex) use(brandDraft.ex);
+    else if (brandDraft.logo) Brand.colorsFromUrl(brandDraft.logo).then(r => { brandDraft.ex = r.colors; use(r.colors); }).catch(() => use(BRAND_GOLD));
+    else use(BRAND_GOLD);
+}
+// أي قفل للشاشة من غير حفظ = رجوع للهوية المحفوظة (إلغاء المعاينة)
+(function () {
+    const orig = closeSheet;
+    closeSheet = function (id) {
+        if (id === 'settingsLogoOverlay') { Brand.apply(brandSaved); brandDraft = null; }
+        return orig.apply(this, arguments);
+    };
+})();
 
 document.addEventListener('DOMContentLoaded', function() {
+    const fontSel = document.getElementById('brandFont');
+    if (fontSel) {
+        fontSel.innerHTML = Object.keys(Brand.FONTS).map(k => `<option value="${k}">${Brand.FONTS[k].label}</option>`).join('');
+        fontSel.addEventListener('change', brandPreview);
+        ['brandP', 'brandS', 'brandA'].forEach(id => document.getElementById(id).addEventListener('input', brandPreview));
+        document.getElementById('autoThemeFromLogo').addEventListener('change', brandPreview);
+    }
+
     const logoInput = document.getElementById('logoInput');
     if (logoInput) {
-        logoInput.addEventListener('change', function(e) {
+        logoInput.addEventListener('change', async function(e) {
             const file = e.target.files[0];
-            if (file) {
-                const reader = new SafeImageReader();
-                reader.onload = function(event) {
-                    document.getElementById('logoPreviewImg').src = event.target.result;
-                    document.getElementById('logoPreview').style.display = 'block';
-                    document.getElementById('removeLogoBtn').style.display = 'inline-flex';
-                };
-                reader.readAsDataURL(file);
-            }
+            if (!file || !brandDraft) return;
+            const errEl = document.getElementById('logoError');
+            errEl.textContent = '';
+            try {
+                const r = await Brand.processFile(file);   // قص الهوامش + تصغير + استخراج الألوان
+                brandDraft.logo = r.dataUrl; brandDraft.bg = r.bg || undefined; brandDraft.ex = r.colors;
+                if (document.getElementById('autoThemeFromLogo').checked) { brandDraft.p = r.colors[0]; brandDraft.s = r.colors[1]; brandDraft.a = r.colors[2]; }
+                brandSyncSheet();
+            } catch (err) { errEl.textContent = t('error_upload'); }
         });
     }
 
@@ -578,35 +654,32 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 function saveLogo() {
-    const fileInput = document.getElementById('logoInput');
     const errEl = document.getElementById('logoError');
-
-    if (fileInput.files.length === 0) {
-        errEl.textContent = t('error_general');
-        return;
-    }
-
-    const file = fileInput.files[0];
-    const reader = new SafeImageReader();
-    reader.onload = function(event) {
-        businessLogo = event.target.result;
-        localStorage.setItem('platepro_logo', businessLogo);
-        rsvSyncLogo(businessLogo);
-        updateLogoUI();
-        closeSheet('settingsLogoOverlay');
-        showToast(t('logo_saved'), 'success');
-        renderSettings();
-    };
-    reader.onerror = function() {
-        errEl.textContent = t('error_upload');
-    };
-    reader.readAsDataURL(file);
+    errEl.textContent = '';
+    if (!brandDraft) return;
+    brandReadDraftFromSheet();
+    const nb = Brand.validate(brandDraft);
+    if (!nb) { errEl.textContent = t('error_general'); return; }
+    const logoChanged = (nb.logo || null) !== (businessLogo || null);
+    brandSaved = nb;
+    businessLogo = nb.logo || null;
+    try { if (businessLogo) localStorage.setItem('platepro_logo', businessLogo); else localStorage.removeItem('platepro_logo'); } catch (e) {}
+    Brand.store(nb);
+    Brand.apply(nb);
+    if (logoChanged) rsvSyncLogo(businessLogo);
+    updateLogoUI();
+    brandPushRemote();
+    closeSheet('settingsLogoOverlay');
+    showToast(t('logo_saved'), 'success');
+    renderSettings();
 }
 
 function removeLogo() {
     if (!confirm(t('remove_logo') + '؟')) return;
     businessLogo = null;
-    localStorage.removeItem('platepro_logo');
+    try { localStorage.removeItem('platepro_logo'); } catch (e) {}
+    if (brandDraft) { delete brandDraft.logo; delete brandDraft.bg; }
+    if (brandSaved) { delete brandSaved.logo; delete brandSaved.bg; Brand.store(brandSaved); Brand.apply(brandSaved); brandPushRemote(); }
     rsvSyncLogo(null);
     updateLogoUI();
     document.getElementById('logoPreview').style.display = 'none';
@@ -1171,6 +1244,7 @@ async function loadCustomerData() {
         if (!d || !d.business) { fail('مطعم غير موجود'); return; }
         customerBusiness = d.business;
         if (bySlug) customerBusinessId = d.business.id;
+        brandPullRemote(bySlug ? slug : bizId);
         nameEl.textContent = d.business.name;
         document.title = d.business.name + ' - Menu';
         customerMenuItems = d.items || [];
@@ -1381,7 +1455,7 @@ async function handleSetupContinue() {
         if (!r || !r.business) { errEl.textContent = t('error_invalid_code'); return; }
         business = r.business;
         localStorage.setItem('platepro_business_code', code);
-        loadLogo(); loadFeesSettings();
+        loadLogo(); loadFeesSettings(); brandPullRemote(business.code);
         if (!r.device) {
             document.getElementById('activationBizName').textContent = business.name;
             showScreen('activationScreen');
@@ -1529,6 +1603,7 @@ async function enterMainApp() {
     }
 
     updateUIByPermissions();
+    brandSyncAfterLogin();
     loadReservations(true).then(() => { updateRsvBadge(); renderTables(); });
     applyTranslations();
     renderDashboard();
@@ -3457,7 +3532,7 @@ function renderSettings() {
             </div>
             <div class="section-title" data-i18n="logo">الشعار</div>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                ${businessLogo ? `<img src="${safeImg(businessLogo)}" style="width:60px;height:60px;border-radius:50%;border:2px solid var(--primary);object-fit:cover;">` : '<span style="color:var(--text-muted);">' + t('no_logo') + '</span>'}
+                ${businessLogo ? `<img src="${safeImg(businessLogo)}" class="logo-img logo-thumb" alt="Logo">` : '<span style="color:var(--text-muted);">' + t('no_logo') + '</span>'}
                 <button class="btn btn-primary btn-sm" onclick="openLogoSettings()"><i class="fa-solid fa-pen"></i> ${t('edit_logo')}</button>
             </div>`) +
         grp('fees', 'fa-percent', t('fees'), `<span class="set-count mono">${serviceFeePercent}% · ${vatPercent}%</span>`, `
@@ -3697,6 +3772,7 @@ function switchBusiness() {
     supabaseClient = window.makeClient(null); window.supabaseClient = supabaseClient;
     localStorage.removeItem('platepro_business_code');
     localStorage.removeItem('platepro_logo');
+    localStorage.removeItem('platepro_brand'); brandSaved = null; businessLogo = null; Brand.clear();
     business = null;
     deviceRecord = null;
     currentUser = null;
@@ -3735,7 +3811,7 @@ async function tryAutoResume() {
         const r = await rpc('device_status', { p_code: code, p_device: getDeviceId() });
         if (!r || !r.business || !r.device) return;
         business = r.business; deviceRecord = r.device;
-        loadFeesSettings();
+        loadFeesSettings(); brandPullRemote(business.code);
         proceedToLock();
     } catch (e) { localStorage.removeItem('platepro_business_code'); }
 }
@@ -4534,3 +4610,17 @@ document.addEventListener('toggle', e => {
 }, true);
 Object.assign(translations.ar, { set_g_appearance: 'المظهر والشعار' });
 Object.assign(translations.en, { set_g_appearance: 'Appearance & logo' });
+
+// ---------- ترجمات الهوية ----------
+Object.assign(translations.ar, {
+    edit_logo: 'تعديل الشعار والهوية', auto_theme: 'تطبيق ألوان الشعار على النظام كله (اختياري)',
+    logo_auto_fit: 'المقاس بيتظبط تلقائياً: الهوامش الفاضية بتتشال والصورة بتظهر كاملة من غير قص.',
+    brand_primary: 'اللون الرئيسي', brand_secondary: 'اللون الثانوي', brand_accent: 'اللون الفرعي',
+    brand_reset: 'استرجاع ألوان الشعار', brand_font: 'الخط', brand_sync_fail: 'اتحفظت الهوية على الجهاز بس، تعذّر رفعها للسيرفر (شغّل ملف brand.sql؟)'
+});
+Object.assign(translations.en, {
+    edit_logo: 'Edit logo & brand', auto_theme: 'Apply logo colors to the whole system (optional)',
+    logo_auto_fit: 'Size is adjusted automatically: empty margins are trimmed and the image is never cropped.',
+    brand_primary: 'Primary color', brand_secondary: 'Secondary color', brand_accent: 'Accent color',
+    brand_reset: 'Reset to logo colors', brand_font: 'Font', brand_sync_fail: 'Brand saved on this device only; uploading to the server failed (did you run brand.sql?)'
+});
