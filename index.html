@@ -9,6 +9,7 @@
     <link rel="manifest" href="manifest.webmanifest">
     <meta name="theme-color" content="#181B1F">
     <link rel="stylesheet" href="vendor/fonts/cairo.css">
+    <link rel="stylesheet" href="vendor/fonts/brand-fonts.css">
     <link rel="stylesheet" href="vendor/fa/css/all.min.css">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23C9A24A'/><text x='16' y='23' font-size='20' font-weight='700' text-anchor='middle' fill='%23181B1F' font-family='sans-serif'>N</text></svg>">
     <link rel="stylesheet" href="style.css">
@@ -507,21 +508,36 @@
         </div>
     </div>
 
-    <!-- Logo Settings Sheet -->
+    <!-- Logo & Brand Settings Sheet -->
     <div class="overlay" id="settingsLogoOverlay">
         <div class="sheet">
             <div class="sheet-handle"></div>
-            <div class="sheet-title"><span data-i18n="edit_logo">إعدادات الشعار (Logo)</span><button class="close-x" onclick="closeSheet('settingsLogoOverlay')"><i class="fa-solid fa-xmark"></i></button></div>
+            <div class="sheet-title"><span data-i18n="edit_logo">تعديل الشعار والهوية</span><button class="close-x" onclick="closeSheet('settingsLogoOverlay')"><i class="fa-solid fa-xmark"></i></button></div>
             <div class="field">
-                <label data-i18n="upload_logo">شعار المحل</label>
-                <input type="file" id="logoInput" accept="image/*" style="padding:8px;">
+                <label data-i18n="upload_logo">اختر صورة الشعار</label>
+                <input type="file" id="logoInput" accept="image/png,image/jpeg,image/webp" style="padding:8px;">
                 <div style="margin-top:8px; text-align:center;">
-                    <div id="logoPreview" style="display:none;"><img id="logoPreviewImg" style="max-width:120px;max-height:120px;border-radius:50%;border:2px solid var(--primary);"></div>
+                    <div id="logoPreview" style="display:none;"><div class="logo-stage"><img id="logoPreviewImg" class="logo-img" alt=""></div></div>
                     <button class="btn btn-danger btn-sm" onclick="removeLogo()" id="removeLogoBtn" style="display:none;margin-top:8px;"><i class="fa-solid fa-trash"></i> <span data-i18n="remove_logo">حذف الشعار</span></button>
                 </div>
+                <div class="hint-text" style="font-size:12px;color:var(--text-muted);margin-top:6px;" data-i18n="logo_auto_fit">المقاس بيتظبط تلقائياً: الهوامش الفاضية بتتشال والصورة بتظهر كاملة من غير قص.</div>
             </div>
             <div class="field">
-                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="autoThemeFromLogo" checked> <span data-i18n="auto_theme">استخدام ألوان الشعار كثيم (اختياري)</span></label>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="autoThemeFromLogo" checked> <span data-i18n="auto_theme">تطبيق ألوان الشعار على النظام كله (اختياري)</span></label>
+            </div>
+            <div id="brandOptions">
+                <div class="brand-colors">
+                    <label class="brand-swatch"><span data-i18n="brand_primary">اللون الرئيسي</span><input type="color" id="brandP" value="#e5a91c"></label>
+                    <label class="brand-swatch"><span data-i18n="brand_secondary">اللون الثانوي</span><input type="color" id="brandS" value="#c7931c"></label>
+                    <label class="brand-swatch"><span data-i18n="brand_accent">اللون الفرعي</span><input type="color" id="brandA" value="#e6c84f"></label>
+                </div>
+                <div class="brand-preview-bar"></div>
+                <button class="btn btn-ghost btn-sm" id="brandResetBtn" onclick="brandResetColors()" style="margin-top:8px;"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="brand_reset">استرجاع ألوان الشعار</span></button>
+            </div>
+            <div class="field" style="margin-top:12px;">
+                <label for="brandFont" data-i18n="brand_font">الخط</label>
+                <select id="brandFont"></select>
+                <div class="brand-font-sample" id="brandFontSample">Nizam - نظام · 0123456789</div>
             </div>
             <button class="btn btn-primary btn-block" onclick="saveLogo()"><span data-i18n="save_logo">حفظ الشعار</span></button>
             <div class="error-text" id="logoError"></div>
@@ -592,6 +608,7 @@
     ============================================================ -->
     <script src="vendor/supabase.js"></script>
     <script src="offline.js"></script>
+    <script src="brand.js"></script>
     <script src="config.js"></script>
     <script src="app.js"></script>
 </body>
