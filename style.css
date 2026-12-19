@@ -80,14 +80,14 @@
 }
 
 /* ============================================================
-   THEME FROM LOGO
+   BRAND (ألوان الشعار) — brand.js بيغيّر القيم دي من الـ JS (دارك/لايت)
+   الافتراضي مشتق من اللون الرئيسي فالشكل القديم ما يتغيرش لو مفيش هوية
    ============================================================ */
-[data-logo-theme="true"] {
-    --primary: var(--logo-primary, #E5A91C);
-    --primary-dark: var(--logo-primary-dark, #C7931C);
-    --primary-light: var(--logo-primary-light, #E6C84F);
-    --primary-glow: var(--logo-primary-glow, rgba(229, 169, 28, 0.2));
-    --shadow-gold: none;
+:root {
+    --secondary: var(--primary-dark);
+    --secondary-soft: var(--primary-glow);
+    --accent: var(--primary-light);
+    --accent-soft: var(--primary-glow);
 }
 
 /* ============================================================
@@ -222,7 +222,7 @@ body {
     margin-bottom: 28px;
     transition: color 0.3s var(--ease);
 }
-.brand-title .gold { color: var(--primary); }
+.brand-title .gold { color: var(--accent); }
 
 .card {
     background: var(--bg-card);
@@ -262,7 +262,7 @@ body {
 .field input:focus, .field select:focus, .field textarea:focus {
     border-color: var(--primary);
     background: var(--bg-card);
-    outline: 2px solid var(--primary); outline-offset: 1px;
+    outline: 2px solid var(--accent); outline-offset: 1px;
 }
 .field input.mono { font-family: var(--mono); }
 
@@ -299,10 +299,10 @@ body {
 
 .btn-outline {
     background: transparent;
-    border: 2px solid var(--primary);
-    color: var(--primary);
+    border: 2px solid var(--secondary);
+    color: var(--secondary);
 }
-.btn-outline:hover { background: var(--primary); color: var(--on-primary); }
+.btn-outline:hover { background: var(--secondary); color: var(--on-primary); }
 
 .btn-ghost {
     background: transparent;
@@ -536,12 +536,12 @@ body {
 .stat-card:hover {  }
 
 .stat-card.revenue {
-    background: var(--primary);
+    background: linear-gradient(135deg, var(--primary) 0%, var(--primary) 60%, var(--secondary) 140%);
     border-color: var(--primary);
     grid-column: 1 / -1;
     text-align: center;
     padding: 20px;
-    color: #fff;
+    color: var(--on-primary);
 }
 .stat-card.revenue .brand-name {
     font-size: 22px;
@@ -555,20 +555,24 @@ body {
 .stat-card.revenue .stat-value {
     font-size: 38px;
     font-weight: 900;
-    color: #fff;
+    color: var(--on-primary);
 }
 .stat-card.revenue .stat-value .currency {
     font-size: 18px;
     opacity: 0.7;
 }
-.stat-card.revenue .logo-img {
-    width: 48px;
-    height: 48px;
-    border-radius: 50%;
-    object-fit: cover;
-    border: 2px solid rgba(255,255,255,0.3);
-    margin-bottom: 6px;
+/* اللوجو: بيتظبط لوحده على نسبة الصورة (من غير قص) */
+.logo-img {
+    display: block;
+    height: var(--logo-h, 56px);
+    width: auto;
+    max-width: min(220px, 70%);
+    object-fit: contain;
+    border-radius: 14px;
+    background: var(--logo-bg, transparent);
+    margin: 0 auto 8px;
 }
+.stat-card.revenue .logo-img { --logo-h: 56px; }
 
 .stat-card.occupied-card {
     background: #2A1A1A;
@@ -640,23 +644,16 @@ body {
     padding-bottom: 100px;
 }
 .customer-hero {
-    background: var(--primary);
+    background: linear-gradient(135deg, var(--primary) 0%, var(--primary) 60%, var(--secondary) 140%);
     border-radius: var(--radius-lg);
     padding: 20px;
     text-align: center;
     margin-bottom: 16px;
     position: relative;
     overflow: hidden;
-    color: #fff;
+    color: var(--on-primary);
 }
-.customer-hero .logo-img {
-    width: 60px;
-    height: 60px;
-    border-radius: 50%;
-    object-fit: cover;
-    border: 2px solid rgba(255,255,255,0.3);
-    margin-bottom: 6px;
-}
+.customer-hero .logo-img { --logo-h: 68px; }
 .customer-hero .brand {
     font-size: 10px;
     opacity: 0.7;
@@ -667,7 +664,7 @@ body {
 .customer-hero h1 {
     font-size: 28px;
     font-weight: 900;
-    color: #fff;
+    color: var(--on-primary);
     margin: 2px 0;
 }
 .customer-hero p {
@@ -1146,7 +1143,7 @@ body {
     word-break: break-word;
 }
 .item-note-kitchen {
-    background: rgba(229, 169, 28, 0.12);
+    background: var(--primary-glow);
     border: 1px dashed var(--primary);
     border-radius: 6px;
     padding: 4px 8px;
@@ -1497,7 +1494,7 @@ input[type="checkbox"][id^="perm"] { width: 20px !important; height: 20px; flex:
 .rsv-photo-row img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; border: 1px solid var(--border); }
 #rsvTablesBar:empty { display: none; }
 .rsv-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; font-size: 13px; cursor: pointer; }
-.rsv-bar b { color: var(--primary); }
+.rsv-bar b { color: var(--accent); }
 .rsv-toolbar:empty { display: none; }
 .rsv-toolbar { margin-bottom: 10px; }
 .rsv-tabs { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 10px; }
@@ -1539,7 +1536,7 @@ input[type="checkbox"][id^="perm"] { width: 20px !important; height: 20px; flex:
 .set-group > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 14px; cursor: pointer; font-weight: 700; user-select: none; }
 .set-group > summary::-webkit-details-marker { display: none; }
 .set-group > summary:active { background: var(--bg-hover); }
-.set-group .set-ic { color: var(--primary); width: 20px; text-align: center; }
+.set-group .set-ic { color: var(--secondary); width: 20px; text-align: center; }
 .set-group .set-title { flex: 1; }
 .set-group .set-count { background: var(--bg-input); color: var(--text-secondary); border-radius: 10px; padding: 0 8px; font-size: 12px; font-weight: 600; }
 .set-group .set-chev { color: var(--text-muted); font-size: 12px; transition: transform .2s; }
@@ -1548,3 +1545,19 @@ input[type="checkbox"][id^="perm"] { width: 20px !important; height: 20px; flex:
 .set-group .set-body { padding: 4px 14px 14px; }
 .set-group .set-body .section-title:first-child { margin-top: 8px; }
 .set-group .set-body .panel { background: transparent; border: 0; box-shadow: none; padding: 0; margin-top: 8px; }
+
+/* ============================================================
+   BRAND SETTINGS (شاشة الشعار والمظهر)
+   ============================================================ */
+.logo-stage { display: inline-flex; align-items: center; justify-content: center; min-height: 96px; min-width: 120px; max-width: 100%; padding: 12px; border-radius: var(--radius-lg); background: var(--bg-input); border: 1px dashed var(--border); }
+.logo-stage .logo-img { --logo-h: 84px; margin: 0; }
+.logo-thumb { --logo-h: 44px; margin: 0; display: block; }
+.brand-colors { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+.brand-swatch { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); text-align: center; }
+.brand-swatch input[type=color] { -webkit-appearance: none; appearance: none; width: 100%; height: 44px; padding: 0; border: 2px solid var(--border); border-radius: var(--radius-md); background: none; cursor: pointer; }
+.brand-swatch input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+.brand-swatch input[type=color]::-webkit-color-swatch { border: 0; border-radius: 6px; }
+.brand-swatch input[type=color]::-moz-color-swatch { border: 0; border-radius: 6px; }
+.brand-font-sample { margin-top: 8px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-input); color: var(--text-primary); font-size: 16px; font-weight: 700; }
+#brandOptions[hidden] { display: none; }
+.brand-preview-bar { margin-top: 10px; height: 10px; border-radius: 6px; background: linear-gradient(90deg, var(--primary), var(--secondary), var(--accent)); }
