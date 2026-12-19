@@ -575,6 +575,14 @@ function brandPreview() {
     const f = Brand.FONTS[brandDraft.font] || Brand.FONTS.cairo;
     document.getElementById('brandFontSample').style.fontFamily = "'" + f.fam + "','Cairo',sans-serif";
     Brand.apply(Brand.validate(brandDraft));
+    // تأكيد إن ملف الخط اتحمّل فعلاً، وإلا نقول للمستخدم بوضوح
+    const fe = document.getElementById('logoError');
+    if (brandDraft.font !== 'cairo' && document.fonts && document.fonts.load) {
+        const want = brandDraft.font;
+        Promise.all([document.fonts.load("700 16px '" + f.fam + "'", 'نظام'), document.fonts.load("700 16px '" + f.fam + "'", 'Nizam')])
+            .then(r => { if (brandDraft && brandDraft.font === want) fe.textContent = (r[0].length || r[1].length) ? '' : t('brand_font_missing'); })
+            .catch(() => {});
+    } else if (fe && fe.textContent === t('brand_font_missing')) fe.textContent = '';
 }
 function brandSyncSheet() {
     const prev = document.getElementById('logoPreview'), img = document.getElementById('logoPreviewImg');
@@ -4616,11 +4624,11 @@ Object.assign(translations.ar, {
     edit_logo: 'تعديل الشعار والهوية', auto_theme: 'تطبيق ألوان الشعار على النظام كله (اختياري)',
     logo_auto_fit: 'المقاس بيتظبط تلقائياً: الهوامش الفاضية بتتشال والصورة بتظهر كاملة من غير قص.',
     brand_primary: 'اللون الرئيسي', brand_secondary: 'اللون الثانوي', brand_accent: 'اللون الفرعي',
-    brand_reset: 'استرجاع ألوان الشعار', brand_font: 'الخط', brand_sync_fail: 'اتحفظت الهوية على الجهاز بس، تعذّر رفعها للسيرفر (شغّل ملف brand.sql؟)'
+    brand_reset: 'استرجاع ألوان الشعار', brand_font_missing: 'ملف الخط ده مش لاقيه على الموقع. اتأكد إن ملفات vendor/fonts اترفعت، وبعدين اعمل تحديث للصفحة (Ctrl+Shift+R).', brand_font: 'الخط', brand_sync_fail: 'اتحفظت الهوية على الجهاز بس، تعذّر رفعها للسيرفر (شغّل ملف brand.sql؟)'
 });
 Object.assign(translations.en, {
     edit_logo: 'Edit logo & brand', auto_theme: 'Apply logo colors to the whole system (optional)',
     logo_auto_fit: 'Size is adjusted automatically: empty margins are trimmed and the image is never cropped.',
     brand_primary: 'Primary color', brand_secondary: 'Secondary color', brand_accent: 'Accent color',
-    brand_reset: 'Reset to logo colors', brand_font: 'Font', brand_sync_fail: 'Brand saved on this device only; uploading to the server failed (did you run brand.sql?)'
+    brand_reset: 'Reset to logo colors', brand_font_missing: 'This font file was not found on the site. Make sure vendor/fonts was uploaded, then hard-refresh (Ctrl+Shift+R).', brand_font: 'Font', brand_sync_fail: 'Brand saved on this device only; uploading to the server failed (did you run brand.sql?)'
 });
