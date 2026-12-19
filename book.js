@@ -113,6 +113,23 @@
     if (!$('statusView').hidden && st.status) renderStatus(st.status);
   });
 
+  // ---------- هوية المكان (ألوان + خط) ----------
+  async function applyBrand(d) {
+    try {
+      Brand.init({ follow: 'system' });
+      var br = null;
+      try { br = Brand.validate(await rpc('brand_get', { p_ref: SLUG })); } catch (e) {}
+      if (br) {
+        if (!d.logo && br.logo) { $('logoImg').src = br.logo; show('logoBox', true); }
+        Brand.apply(br); return;
+      }
+      if (typeof d.logo === 'string') {   // مفيش هوية محفوظة: نطلّع الألوان من اللوجو نفسه
+        var r = await Brand.colorsFromUrl(d.logo);
+        Brand.apply(Brand.validate({ on: true, font: 'cairo', p: r.colors[0], s: r.colors[1], a: r.colors[2], bg: r.bg || undefined }));
+      }
+    } catch (e) { /* نفضل على الثيم الافتراضي */ }
+  }
+
   // ---------- تحميل بيانات المكان ----------
   async function init() {
     applyLang();
@@ -122,7 +139,7 @@
       if (d.error) { $('bizName').textContent = T('page_title'); errMsg(d); return; }
       st.info = d;
       $('bizName').textContent = d.name; applyLang();
-      if (typeof d.logo === 'string' && /^(data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/=]+|https:\/\/[^\s"'<>]+)$/.test(d.logo)) { $('logoImg').src = d.logo; show('logoBox', true); }
+      if (typeof d.logo === 'string' && /^(data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/=]+|https:\/\/[^\s"'<>]+)$/.test(d.logo)) { $('logoImg').src = d.logo; show('logoBox', true); } await applyBrand(d);
       if (TOKEN) { await showStatus(); return; }
       try { var saved = localStorage.getItem('rsv:' + SLUG); if (/^[a-f0-9]{64}$/.test(saved || '')) { TOKEN = saved; var ok = await showStatus(true); if (ok) return; TOKEN = ''; } } catch (e) {}
       setupForm();
