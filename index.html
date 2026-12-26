@@ -298,6 +298,19 @@
                 <p data-i18n="scan_order">امسح واطلب من مكانك</p>
             </div>
 
+            <div id="customerTypeBox" style="display:none; margin-bottom:16px; background:var(--bg-card); border-radius:var(--radius-md); padding:14px 16px; border:1px solid var(--border-light);">
+                <label style="font-size:13px; font-weight:600; color:var(--text-secondary); display:block; margin-bottom:8px;" data-i18n="ot_type_label">نوع الطلب</label>
+                <div class="seg" id="customerTypeSeg"></div>
+            </div>
+            <div id="customerExtFields" style="display:none; margin-bottom:16px; background:var(--bg-card); border-radius:var(--radius-md); padding:14px 16px; border:1px solid var(--border-light);">
+                <div class="field"><label data-i18n="ot_c_name">الاسم</label><input id="custName" maxlength="60" autocomplete="name"></div>
+                <div class="field"><label data-i18n="ot_c_phone">رقم الموبايل</label><input id="custPhone" type="tel" inputmode="tel" maxlength="20" dir="ltr" autocomplete="tel"></div>
+                <div id="custDeliveryFields" style="display:none;">
+                    <div class="field"><label data-i18n="ot_zone">المنطقة</label><select id="custZone" onchange="updateCustomerCartUI()"></select></div>
+                    <div class="field"><label data-i18n="ot_c_address">العنوان بالتفصيل</label><input id="custAddress" maxlength="200" autocomplete="street-address"></div>
+                </div>
+            </div>
+
             <div style="margin-bottom:16px; background:var(--bg-card); border-radius:var(--radius-md); padding:14px 16px; border:1px solid var(--border-light);">
                 <label style="font-size:13px; font-weight:600; color:var(--text-secondary); display:block; margin-bottom:6px;">اختر رقم الطاولة</label>
                 <select id="customerTableSelect" style="width:100%; padding:12px 16px; background:var(--bg-input); border:2px solid var(--border); border-radius:var(--radius-sm); color:var(--text-primary); font-size:16px; outline:none; font-family:var(--font);">
@@ -323,6 +336,7 @@
                         <div class="summary-row"><span data-i18n="subtotal">المجموع</span><span id="cartSubtotal">0</span></div>
                         <div class="summary-row" id="serviceFeeRow"><span data-i18n="service_fee">رسوم الخدمة (<span id="serviceFeePercent">0</span>%)</span><span id="cartServiceFee">0</span></div>
                         <div class="summary-row" id="vatRow"><span data-i18n="vat">ضريبة القيمة المضافة (<span id="vatPercent">14</span>%)</span><span id="cartVat">0</span></div>
+                        <div class="summary-row" id="deliveryFeeRow" style="display:none;"><span data-i18n="ot_delivery_fee">رسوم التوصيل</span><span id="cartDeliveryFee">0</span></div>
                         <div class="summary-row total"><span data-i18n="total">الإجمالي</span><span class="amount" id="customerCartTotal">0</span></div>
                     </div>
                     <button class="btn btn-primary btn-block" onclick="submitCustomerOrder()"><i class="fa-solid fa-check"></i> <span data-i18n="confirm_order">تأكيد الطلب</span></button>
@@ -460,6 +474,7 @@
                 <label style="display:flex;align-items:center;gap:8px;font-weight:500;color:var(--text-primary);cursor:pointer;"><input type="checkbox" id="permCreateOrders" checked> <span data-i18n="perm_create_orders">إنشاء طلبات</span></label>
                 <label style="display:flex;align-items:center;gap:8px;font-weight:500;color:var(--text-primary);cursor:pointer;"><input type="checkbox" id="permAddExpense"> <span data-i18n="perm_add_expense">إضافة مصروف</span></label>
                 <label style="display:flex;align-items:center;gap:8px;font-weight:500;color:var(--text-primary);cursor:pointer;"><input type="checkbox" id="permDeleteExpense"> <span data-i18n="perm_delete_expense">مسح المصروف</span></label>
+                <label style="display:flex;align-items:center;gap:8px;font-weight:500;color:var(--text-primary);cursor:pointer;"><input type="checkbox" id="permDeliveryCash"> <span data-i18n="perm_delivery_cash">جرد كاش الدليفري</span></label>
                 <label style="display:flex;align-items:center;gap:8px;font-weight:500;color:var(--text-primary);cursor:pointer;"><input type="checkbox" id="permCloseShift"> <span data-i18n="perm_close_shift">إقفال الشيفت</span></label>
                 <label style="display:flex;align-items:center;gap:8px;font-weight:500;color:var(--text-primary);cursor:pointer;"><input type="checkbox" id="permPrintReceipt" checked> <span data-i18n="perm_print_receipt">طباعة الفواتير</span></label>
                 <label style="display:flex;align-items:center;gap:8px;font-weight:500;color:var(--text-primary);cursor:pointer;"><input type="checkbox" id="permManageMenu"> <span data-i18n="perm_manage_menu">إدارة المنيو</span></label>
@@ -505,6 +520,34 @@
             <div class="field"><label data-i18n="vat_label">ضريبة القيمة المضافة (VAT) %</label><input type="number" id="vatInput" class="mono" step="0.5" min="0" placeholder="مثال: 14"></div>
             <button class="btn btn-primary btn-block" onclick="saveFeesSettings()"><span data-i18n="save">حفظ</span></button>
             <div class="error-text" id="feesError"></div>
+        </div>
+    </div>
+
+    <!-- Delivery Zone Sheet -->
+    <div class="overlay" id="zoneOverlay">
+        <div class="sheet">
+            <div class="sheet-handle"></div>
+            <div class="sheet-title"><span data-i18n="ot_zone_add">منطقة توصيل</span><button class="close-x" onclick="closeSheet('zoneOverlay')"><i class="fa-solid fa-xmark"></i></button></div>
+            <div class="field"><label data-i18n="ot_zone_name">اسم المنطقة</label><input id="zoneName" maxlength="60" autocomplete="off"></div>
+            <div class="field"><label data-i18n="ot_zone_fee">رسوم التوصيل</label><input id="zoneFee" type="number" inputmode="decimal" min="0" step="0.5"></div>
+            <label class="ot-check"><input type="checkbox" id="zoneActive" checked> <span data-i18n="ot_active">شغّال</span></label>
+            <button class="btn btn-primary btn-block" onclick="saveZone()"><span data-i18n="save">حفظ</span></button>
+            <button class="btn btn-danger btn-block" id="zoneDeleteBtn" style="display:none;margin-top:8px;" onclick="deleteZone()"><i class="fa-solid fa-trash"></i> <span data-i18n="ot_delete">حذف</span></button>
+            <div class="error-text" id="zoneError"></div>
+        </div>
+    </div>
+
+    <!-- Delivery Driver Sheet -->
+    <div class="overlay" id="driverOverlay">
+        <div class="sheet">
+            <div class="sheet-handle"></div>
+            <div class="sheet-title"><span data-i18n="ot_driver_add">سواق توصيل</span><button class="close-x" onclick="closeSheet('driverOverlay')"><i class="fa-solid fa-xmark"></i></button></div>
+            <div class="field"><label data-i18n="ot_driver_name">اسم السواق</label><input id="driverName" maxlength="60" autocomplete="off"></div>
+            <div class="field"><label data-i18n="ot_driver_phone">رقم الموبايل</label><input id="driverPhone" type="tel" inputmode="tel" maxlength="20" dir="ltr" autocomplete="off"></div>
+            <label class="ot-check"><input type="checkbox" id="driverActive" checked> <span data-i18n="ot_active">شغّال</span></label>
+            <button class="btn btn-primary btn-block" onclick="saveDriver()"><span data-i18n="save">حفظ</span></button>
+            <button class="btn btn-danger btn-block" id="driverDeleteBtn" style="display:none;margin-top:8px;" onclick="deleteDriver()"><i class="fa-solid fa-trash"></i> <span data-i18n="ot_delete">حذف</span></button>
+            <div class="error-text" id="driverError"></div>
         </div>
     </div>
 
