@@ -128,6 +128,7 @@ const translations = {
         'perm_create_orders': 'إنشاء طلبات',
         'perm_add_expense': 'إضافة مصروف',
         'perm_delete_expense': 'مسح المصروف',
+        'perm_delivery_cash': 'جرد كاش الدليفري',
         'perm_close_shift': 'إقفال الشيفت',
         'perm_print_receipt': 'طباعة الفواتير',
         'perm_manage_menu': 'إدارة المنيو',
@@ -328,6 +329,7 @@ const translations = {
         'perm_create_orders': 'Create Orders',
         'perm_add_expense': 'Add Expense',
         'perm_delete_expense': 'Delete Expense',
+        'perm_delivery_cash': 'Count Delivery Cash',
         'perm_close_shift': 'Close Shift',
         'perm_print_receipt': 'Print Receipt',
         'perm_manage_menu': 'Manage Menu',
@@ -615,6 +617,7 @@ function brandResetColors() {
     const orig = closeSheet;
     closeSheet = function (id) {
         if (id === 'settingsLogoOverlay') { Brand.apply(brandSaved); brandDraft = null; }
+        if (id === 'tableOverlay') _extDraft = null;
         return orig.apply(this, arguments);
     };
 })();
@@ -1038,6 +1041,7 @@ function hasPermission(perm) {
     // صلاحيات الفلوس: اختيار الأونر هو اللي بيمشي مهما كان الدور
     const own = currentUser.permissions || {};
     if (perm === 'delete_expense') return own[perm] === true;
+    if (perm === 'delivery_cash') return currentUser.role === 'admin' || own[perm] === true;
     if (typeof own[perm] === 'boolean') return own[perm];
 
     if (currentUser.role === 'chef') {
@@ -1257,9 +1261,11 @@ async function loadCustomerData() {
         document.title = d.business.name + ' - Menu';
         customerMenuItems = d.items || [];
         customerCategories = d.categories || [];
+        customerTypes = d.order_types || {}; customerZones = d.zones || [];
         loadFeesSettings();
         renderCustomerTables(d.tables || []);
         await refreshCustomerOrder();
+        renderCustomerTypes();
         renderCustomerCategories();
         renderCustomerItems();
         updateCustomerCartUI();
@@ -1357,9 +1363,10 @@ function updateCustomerCartUI() {
     const cart = document.getElementById('customerCart');
     const count = customerCart.reduce((sum, i) => sum + i.quantity, 0);
     const subtotal = customerCart.reduce((sum, i) => sum + (i.price * i.quantity), 0);
-    const serviceFee = subtotal * (serviceFeePercent / 100);
-    const vat = (subtotal + serviceFee) * (vatPercent / 100);
-    const total = subtotal + serviceFee + vat;
+    const __r = customerRates(), __fee = customerDeliveryFee();
+    const serviceFee = subtotal * (__r.svc / 100);
+    const vat = (subtotal + serviceFee) * (__r.vat / 100);
+    const total = subtotal + serviceFee + vat + __fee;
 
     document.getElementById('cartCount').textContent = count;
     document.getElementById('cartTotal').textContent = money(total);
@@ -1388,14 +1395,16 @@ function showCustomerCart() {
     ).join('');
 
     const subtotal = customerCart.reduce((sum, i) => sum + (i.price * i.quantity), 0);
-    const serviceFee = subtotal * (serviceFeePercent / 100);
-    const vat = (subtotal + serviceFee) * (vatPercent / 100);
-    const total = subtotal + serviceFee + vat;
+    const __r = customerRates(), __fee = customerDeliveryFee();
+    const serviceFee = subtotal * (__r.svc / 100);
+    const vat = (subtotal + serviceFee) * (__r.vat / 100);
+    const total = subtotal + serviceFee + vat + __fee;
 
     document.getElementById('cartSubtotal').textContent = money(subtotal);
-    document.getElementById('serviceFeePercent').textContent = serviceFeePercent;
+    document.getElementById('serviceFeePercent').textContent = __r.svc;
     document.getElementById('cartServiceFee').textContent = money(serviceFee);
-    document.getElementById('vatPercent').textContent = vatPercent;
+    document.getElementById('vatPercent').textContent = __r.vat;
+    const __fr = document.getElementById('deliveryFeeRow'); if (__fr) { __fr.style.display = customerOrderType === 'delivery' ? 'flex' : 'none'; document.getElementById('cartDeliveryFee').textContent = money(__fee); }
     document.getElementById('cartVat').textContent = money(vat);
     document.getElementById('customerCartTotal').textContent = money(total);
 
@@ -1425,8 +1434,12 @@ async function submitCustomerOrder() {
     errEl.textContent = '';
     const tableId = document.getElementById('customerTableSelect').value;
     if (customerCart.length === 0) { errEl.textContent = t('error_no_items'); return; }
-    if (!tableId) { errEl.textContent = 'اختر رقم الطاولة أولاً'; return; }
+    const extType = (!customerOpenOrder && customerOrderType !== 'dine_in') ? customerOrderType : null;
+    if (!extType && !tableId) { errEl.textContent = 'اختر رقم الطاولة أولاً'; return; }
     if (!customerBusiness) { errEl.textContent = t('error_general'); return; }
+    const cv = id => ((document.getElementById(id) || {}).value || '').trim();
+    const cust = extType ? { name: cv('custName'), phone: cv('custPhone'), address: cv('custAddress'), zone: cv('custZone') } : null;
+    if (extType && (!cust.name || cust.phone.replace(/\D/g, '').length < 7 || (extType === 'delivery' && (!cust.address || !cust.zone)))) { errEl.textContent = t(extType === 'delivery' ? 'ot_cust_err_del' : 'ot_cust_err'); return; }
     try {
         // السيرفر بيحسب الأسعار والإجمالي؛ بنبعت بس id + كمية + ملاحظة
         const itemsArg = customerCart.map(i => ({ id: i.id, quantity: i.quantity, note: sanitizeNote(i.note) }));
@@ -1434,8 +1447,10 @@ async function submitCustomerOrder() {
         if (wasAdd) {
             await rpc('customer_add_items', { p_biz: customerBusiness.id, p_order: customerOpenOrder.id, p_items: itemsArg });
         } else {
-            const newId = await rpc('customer_order', { p_biz: customerBusiness.id, p_table: tableId, p_items: itemsArg });
-            if (newId) saveCustomerOrder(newId, tableId);
+            const newId = extType
+                ? await rpc('customer_order_x', { p_biz: customerBusiness.id, p_type: extType, p_items: itemsArg, p_cust: cust })
+                : await rpc('customer_order', { p_biz: customerBusiness.id, p_table: tableId, p_items: itemsArg });
+            if (newId) saveCustomerOrder(newId, extType ? null : tableId);
         }
         customerCart = [];
         updateCustomerCartUI();
@@ -1867,6 +1882,8 @@ async function openCloseShiftSheet() {
             </div>
         `;
 
+        try { const bd = await rpc('shift_breakdown', { p_shift: currentShift.id }); document.getElementById('closeShiftSummary').insertAdjacentHTML('beforeend', breakdownHtml(bd)); } catch (e) { /* الدالة لسه متركّبة؟ */ }
+
         document.getElementById('confirmCloseShiftBtn').onclick = async function() {
             const btn = this;
             btn.disabled = true;
@@ -2002,7 +2019,7 @@ async function viewShiftDetail(shiftId) {
         document.getElementById('detailOrders').textContent = ordersData?.length || 0;
         
         // حساب عدد الطاولات المستخدمة
-        const uniqueTables = new Set(ordersData?.map(o => o.table_id) || []);
+        const uniqueTables = new Set(ordersData?.map(o => o.table_id).filter(Boolean) || []);
         document.getElementById('detailTables').textContent = uniqueTables.size || 0;
         
         // المصروفات وصافي الربح
@@ -2029,6 +2046,8 @@ async function viewShiftDetail(shiftId) {
             moneyBox.insertAdjacentHTML('beforeend', `<div class="list-row"><div class="row-title">وردية ${escapeHtml(w.employee_name)}</div><div class="row-value">${res}</div></div>`);
         });
 
+        try { const bd = await rpc('shift_breakdown', { p_shift: shift.id }); moneyBox.insertAdjacentHTML('beforeend', breakdownHtml(bd)); } catch (e) { /* الدالة لسه متركّبة؟ */ }
+
         // عرض الطلبات
         const ordersContainer = document.getElementById('shiftDetailOrders');
         
@@ -2038,14 +2057,15 @@ async function viewShiftDetail(shiftId) {
             // تجميع الطلبات حسب الطاولة
             const tableOrders = {};
             ordersData.forEach(order => {
-                if (!tableOrders[order.table_id]) {
-                    tableOrders[order.table_id] = [];
+                const gk = order.table_id || ('x_' + orderTypeOf(order));
+                if (!tableOrders[gk]) {
+                    tableOrders[gk] = [];
                 }
-                tableOrders[order.table_id].push(order);
+                tableOrders[gk].push(order);
             });
             
             // جلب بيانات الطاولات
-            const tableIds = Object.keys(tableOrders);
+            const tableIds = Object.keys(tableOrders).filter(k => !k.startsWith('x_'));
             const { data: tablesData } = await supabaseClient
                 .from('tables')
                 .select('*')
@@ -2058,6 +2078,7 @@ async function viewShiftDetail(shiftId) {
             ordersContainer.innerHTML = Object.entries(tableOrders).map(([tableId, orders]) => {
                 const table = tableMap[tableId];
                 const tableNumber = Number(table?.number) || '?';
+                const extType = tableId.startsWith('x_') ? tableId.slice(2) : null;
                 const totalForTable = orders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
                 
                 // تجميع الطلبات حسب الوقت (كل ساعة)
@@ -2097,7 +2118,7 @@ async function viewShiftDetail(shiftId) {
                     <div class="table-order-item">
                         <div class="order-header">
                             <div>
-                                <div class="order-table">طاولة ${tableNumber}</div>
+                                <div class="order-table">${extType ? escapeHtml(otName(extType)) : 'طاولة ' + tableNumber}</div>
                                 <div class="order-time">${orders.length} طلبات · ${money(totalForTable)}</div>
                             </div>
                             <div class="order-total">${money(totalForTable)}</div>
@@ -2165,6 +2186,7 @@ function startAutoRefresh() {
 // LOAD ALL DATA
 // ============================================================
 async function loadAllData() {
+    loadDeliveryRefs();
     await loadTables();
     await loadActiveOrders();
     await Promise.all([
@@ -2333,6 +2355,7 @@ async function renderDashboard() {
 // ============================================================
 async function renderTables() {
     renderReadyStrip();
+    renderExtOrders();
     const grid = document.getElementById('tablesGrid');
     if (!grid) return;
     grid.innerHTML = '';
@@ -2437,7 +2460,7 @@ function renderKitchenOrders() {
 
         return `<div class="list-row" onclick="viewKitchenOrder('${safeId(order.id)}')" style="cursor:pointer; border-bottom:2px solid var(--border); padding:14px 4px;">
                             <div>
-                                <div class="row-title" style="font-size:16px;">${t('table')} ${table?.number || '?'} ${hasNotes ? '<i class="fa-solid fa-note-sticky"></i>' : ''}</div>
+                                <div class="row-title" style="font-size:16px;">${escapeHtml(orderLabel(order))} ${hasNotes ? '<i class="fa-solid fa-note-sticky"></i>' : ''}</div>
                                 <div class="row-sub">${itemCount} ${t('items')} · ${itemsPreview}</div>
                             </div>
                             <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
@@ -2485,7 +2508,7 @@ async function viewKitchenOrder(orderId) {
     }
 
     body.innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:12px;">
-                            <span class="badge badge-gold" style="font-size:14px;">${t('table')} ${table?.number || '?'}</span>
+                            <span class="badge badge-gold" style="font-size:14px;">${escapeHtml(orderLabel(order))}</span>
                             <span class="badge ${order.status === 'pending' ? 'badge-warning' : 'badge-info'}" style="font-size:14px;">${order.status === 'pending' ? t('pending') : t('preparing')}</span>
                         </div>
                         <div style="background:var(--bg-input);border-radius:var(--radius-sm);padding:12px;margin-bottom:12px;">${itemsHtml}</div>
@@ -2532,7 +2555,7 @@ async function markAsReady(orderId) {
         const table = tables.find(t => t.id === order?.table_id);
         
         // فقط إشعار نصي للشيف
-        showToast(`تم تجهيز طلب طاولة ${table?.number || '?'}`, 'success');
+        showToast(`تم تجهيز طلب ${orderLabel(order || {})}`, 'success');
 
         await loadActiveOrders();
         renderKitchenOrders();
@@ -2549,6 +2572,7 @@ async function markAsReady(orderId) {
 // TABLE SHEET
 // ============================================================
 function openTableSheet(tableId) {
+    _extDraft = null;
     window._activeTableId = tableId;
     const table = tables.find(t => t.id === tableId);
     if (!table) return;
@@ -2818,10 +2842,8 @@ function showPaymentSheet(orderId) {
     const order = Object.values(orders).find(o => o.id === orderId);
     if (!order) return;
 
-    const subtotal = order.subtotal || order.total || 0;
-    const serviceFee = subtotal * (serviceFeePercent / 100);
-    const vat = (subtotal + serviceFee) * (vatPercent / 100);
-    const total = subtotal + serviceFee + vat;
+    const __c = calcTotals(order);
+    const subtotal = __c.sub, serviceFee = __c.svc, vat = __c.vat, deliveryFee = __c.fee, total = __c.total;
 
     const body = document.getElementById('tableSheetBody');
     body.innerHTML = `<div style="text-align:center;margin:12px 0;">
@@ -2856,10 +2878,8 @@ async function printReceipt(orderId) {
     const order = Object.values(orders).find(o => o.id === orderId);
     if (!order) return;
 
-    const subtotal = order.subtotal || order.total || 0;
-    const serviceFee = subtotal * (serviceFeePercent / 100);
-    const vat = (subtotal + serviceFee) * (vatPercent / 100);
-    const total = subtotal + serviceFee + vat;
+    const __c = calcTotals(order);
+    const subtotal = __c.sub, serviceFee = __c.svc, vat = __c.vat, deliveryFee = __c.fee, total = __c.total;
 
     const { data: items } = await supabaseClient
         .from('order_items')
@@ -2886,7 +2906,9 @@ async function printReceipt(orderId) {
                                 <div style="font-size:20px;font-weight:900;color:var(--primary-dark);">${escapeHtml(business.name)}</div>
                                 <div style="font-size:11px;color:#888;">${escapeHtml(business.code)}</div>
                                 <div style="font-size:11px;color:#888;">${t('order')} #${order.id.slice(0, 8)}</div>
-                                <div style="font-size:11px;color:#888;">${t('table')} ${table?.number || '?'}</div>
+                                <div style="font-size:11px;color:#888;">${escapeHtml(orderLabel(order))}</div>
+                                ${isExt(order) && (order.customer_name || order.customer_phone) ? `<div style="font-size:11px;color:#888;">${escapeHtml(order.customer_name || '')} ${escapeHtml(order.customer_phone || '')}</div>` : ''}
+                                ${order.delivery_address ? `<div style="font-size:11px;color:#888;">${escapeHtml(order.zone_name || '')} ${escapeHtml(order.delivery_address)}</div>` : ''}
                             </div>
                             <div style="padding:10px 0;border-bottom:1px dashed #ddd;">${itemsHtml}</div>
                             <div style="padding:8px 0;">
@@ -2895,13 +2917,14 @@ async function printReceipt(orderId) {
                                     <span>${money(subtotal)}</span>
                                 </div>
                                 <div style="display:flex;justify-content:space-between;padding:3px 0;font-size:13px;color:#666;">
-                                    <span>${t('service_fee')} (${serviceFeePercent}%)</span>
+                                    <span>${t('service_fee')} (${__c.r.svc}%)</span>
                                     <span>${money(serviceFee)}</span>
                                 </div>
                                 <div style="display:flex;justify-content:space-between;padding:3px 0;font-size:13px;color:#666;">
-                                    <span>${t('vat')} (${vatPercent}%)</span>
+                                    <span>${t('vat')} (${__c.r.vat}%)</span>
                                     <span>${money(vat)}</span>
                                 </div>
+                                ${deliveryFee ? `<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:13px;color:#666;"><span>${t('ot_delivery_fee')}</span><span>${money(deliveryFee)}</span></div>` : ''}
                                 <div style="display:flex;justify-content:space-between;padding:6px 0 0 0;border-top:2px solid var(--primary);font-weight:700;font-size:18px;color:var(--primary-dark);">
                                     <span>${t('total')}</span>
                                     <span>${money(total)}</span>
@@ -3402,6 +3425,7 @@ function setDefaultPermissions(role) {
     document.getElementById('permCreateOrders').checked = perms.create_orders;
     document.getElementById('permAddExpense').checked = perms.add_expense;
     document.getElementById('permDeleteExpense').checked = perms.delete_expense === true;
+    document.getElementById('permDeliveryCash').checked = perms.delivery_cash === true;
     document.getElementById('permCloseShift').checked = perms.close_shift;
     document.getElementById('permPrintReceipt').checked = perms.print_receipt;
     document.getElementById('permManageMenu').checked = perms.manage_menu;
@@ -3442,6 +3466,7 @@ function editEmployee(empId) {
     document.getElementById('permCreateOrders').checked = perms.create_orders !== false;
     document.getElementById('permAddExpense').checked = perms.add_expense === true;
     document.getElementById('permDeleteExpense').checked = perms.delete_expense === true;
+    document.getElementById('permDeliveryCash').checked = perms.delivery_cash === true;
     document.getElementById('permCloseShift').checked = perms.close_shift === true;
     document.getElementById('permPrintReceipt').checked = perms.print_receipt !== false;
     document.getElementById('permManageMenu').checked = perms.manage_menu === true;
@@ -3471,6 +3496,7 @@ async function saveEmployee() {
         create_orders: document.getElementById('permCreateOrders').checked,
         add_expense: document.getElementById('permAddExpense').checked,
         delete_expense: document.getElementById('permDeleteExpense').checked,
+        delivery_cash: document.getElementById('permDeliveryCash').checked,
         close_shift: document.getElementById('permCloseShift').checked,
         print_receipt: document.getElementById('permPrintReceipt').checked,
         manage_menu: document.getElementById('permManageMenu').checked,
@@ -3547,6 +3573,7 @@ function renderSettings() {
             <div class="list-row"><div class="row-title" data-i18n="service_fee_label">رسوم الخدمة</div><div class="row-value mono">${serviceFeePercent}%</div></div>
             <div class="list-row"><div class="row-title" data-i18n="vat_label">ضريبة القيمة المضافة (VAT)</div><div class="row-value mono">${vatPercent}%</div></div>
             <button class="btn btn-primary btn-sm btn-block" onclick="openFeesSettings()"><i class="fa-solid fa-pen"></i> ${t('edit_fees')}</button>`) +
+        grp('ordertypes', 'fa-bag-shopping', t('ot_title'), '', otSettingsHtml()) +
         grp('categories', 'fa-tags', t('menu_categories'), count(menuCategories.length), `
             <button class="btn btn-primary btn-sm" onclick="openCategorySheet()"><i class="fa-solid fa-plus"></i> ${t('add')}</button>
             <div class="panel" id="settingsCategoriesList"></div>`) +
@@ -3568,6 +3595,7 @@ function renderSettings() {
     renderSettingsEmployees();
     renderMenuCategoriesList();
     renderRsvSettingsSummary();
+    renderOtLists();
 }
 
 function renderSettingsTables() {
@@ -3868,9 +3896,11 @@ function ringOnce(kind, o) {
     if (kind === 'new_order' && !NOTIFY_NEW_ORDER_ROLES.includes(role)) return;
     if (kind === 'order_ready' && !(NOTIFY_READY_ROLES.includes(role) && (!o.waiter_id || o.waiter_id === currentUser.id))) return;
     _rung.add(key);
+    const ext = !!o.order_type && o.order_type !== 'dine_in';
     const n = o.table_no ?? getTableLabel(o.table_id);
-    if (kind === 'new_order') showRingNotification(o.addition ? 'إضافة على طلب!' : 'طلب جديد!', 'طاولة ' + n + (o.addition ? ' — أصناف جديدة' : ' — جاهز للتحضير'), 'new_order');
-    else showRingNotification('طلب جاهز للتسليم!', 'سلّم الطلب على طاولة ' + n, 'order_ready');
+    const where = ext ? (o.order_no ? orderLabel(o) : String(o.table_no || otName(o.order_type))) : 'طاولة ' + n;
+    if (kind === 'new_order') showRingNotification(o.addition ? 'إضافة على طلب!' : 'طلب جديد!', where + (o.addition ? ' — أصناف جديدة' : ' — جاهز للتحضير'), 'new_order');
+    else showRingNotification('طلب جاهز للتسليم!', ext ? 'الطلب جاهز: ' + where : 'سلّم الطلب على طاولة ' + n, 'order_ready');
 }
 
 // قائمة "جاهز للتسليم" أعلى صفحة الطاولات: رقم الطاولة + تفاصيل الطلب
@@ -3894,7 +3924,7 @@ async function renderReadyStrip() {
     }
     strip.innerHTML = '<div class="section-title">جاهز للتسليم</div>' + ready.map(o => {
         const items = (_readyItems[o.id] || []).map(i => Number(i.quantity) + '× ' + escapeHtml(i.menu_items?.name || '') + (i.notes ? ' (' + escapeHtml(i.notes) + ')' : '')).join('، ');
-        return '<div class="ready-card" onclick="openTableSheet(\'' + safeId(o.table_id) + '\')"><div class="ready-card-title">طاولة ' + escapeHtml(getTableLabel(o.table_id)) + '</div><div class="ready-card-items">' + (items || '—') + '</div></div>';
+        return '<div class="ready-card" onclick="' + (isExt(o) ? 'openExtOrderSheet(\'' + safeId(o.id) + '\')' : 'openTableSheet(\'' + safeId(o.table_id) + '\')') + '"><div class="ready-card-title">' + escapeHtml(orderLabel(o)) + '</div><div class="ready-card-items">' + (items || '—') + '</div></div>';
     }).join('');
 }
 
@@ -3942,7 +3972,9 @@ async function applyNav(d) {
     else if (d.type === 'order_ready' && hasPermission('tables')) {
         navigateTo('view-tables');
         await refreshAfterSync();
-        if (d.table_id && safeId(d.table_id)) openTableSheet(d.table_id);
+        const eo = d.order_id && orders[d.order_id];
+        if (eo && isExt(eo)) openExtOrderSheet(eo.id);
+        else if (d.table_id && safeId(d.table_id)) openTableSheet(d.table_id);
     }
 }
 function handleNav(d) { if (!d) return; if (currentUser) applyNav(d); else sessionStorage.setItem('nizam_nav', JSON.stringify(d)); }
@@ -3954,14 +3986,14 @@ function applyPendingNav() {
 (function () {
     const q = new URLSearchParams(location.search);
     if (q.get('open')) {                                           // التطبيق اتفتح من إشعار وهو مقفول
-        sessionStorage.setItem('nizam_nav', JSON.stringify({ type: q.get('open'), table_id: q.get('t') || null }));
+        sessionStorage.setItem('nizam_nav', JSON.stringify({ type: q.get('open'), table_id: q.get('t') || null, order_id: q.get('o') || null }));
         history.replaceState(null, '', location.pathname);
     }
     if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
         const m = e.data || {};
         if (m.type === 'nizam-push') {
             const d = m.data || {};
-            ringOnce(d.type, { id: d.order_id, table_id: d.table_id, table_no: d.table, waiter_id: d.waiter_id, addition: !!d.addition });
+            ringOnce(d.type, { id: d.order_id, table_id: d.table_id, table_no: d.table, waiter_id: d.waiter_id, addition: !!d.addition, order_type: d.order_type });
             refreshAfterSync();
         } else if (m.type === 'nizam-open') handleNav(m.data);
     });
@@ -4023,7 +4055,8 @@ function clearCustomerOrder() {
     customerOpenOrder = null;
     try { localStorage.removeItem(custKey()); } catch (_) {}
     const b = document.getElementById('customerOrderBanner'); if (b) b.remove();
-    const sel = document.getElementById('customerTableSelect'); if (sel) sel.disabled = false;
+    if (typeof renderCustomerTypes === 'function') renderCustomerTypes();
+    const sel = document.getElementById('customerTableSelect'); if (sel) { sel.disabled = false; if (sel.parentNode) sel.parentNode.style.display = ''; }
 }
 async function refreshCustomerOrder() {
     let saved = null;
@@ -4033,13 +4066,19 @@ async function refreshCustomerOrder() {
     try { st = await rpc('customer_order_status', { p_biz: customerBusinessId, p_order: saved.id }); }
     catch (e) { return; }                                          // مفيش نت/الدالة مش موجودة: نسيب الوضع زي ما هو
     if (!st || !st.can_add) { clearCustomerOrder(); return; }      // الطلب اتدفع أو اتقفل: العميل يبدأ طلب جديد
-    customerOpenOrder = { id: saved.id, table_id: st.table_id };
+    const stExt = !!st.order_type && st.order_type !== 'dine_in';
+    customerOpenOrder = { id: saved.id, table_id: st.table_id, ext: stExt };
+    const tb = document.getElementById('customerTypeBox'); if (tb) tb.style.display = 'none';
+    const xf = document.getElementById('customerExtFields'); if (xf) xf.style.display = 'none';
 
     const sel = document.getElementById('customerTableSelect');    // الطاولة ثابتة على طلبه
     sel.innerHTML = '';
-    const opt = document.createElement('option');
-    opt.value = safeId(st.table_id); opt.textContent = 'طاولة ' + Number(st.table);
-    sel.appendChild(opt); sel.value = opt.value; sel.disabled = true;
+    if (stExt) { sel.parentNode.style.display = 'none'; }
+    else {
+        const opt = document.createElement('option');
+        opt.value = safeId(st.table_id); opt.textContent = 'طاولة ' + Number(st.table);
+        sel.appendChild(opt); sel.value = opt.value; sel.disabled = true;
+    }
 
     let bar = document.getElementById('customerOrderBanner');
     if (!bar) {
@@ -4049,7 +4088,7 @@ async function refreshCustomerOrder() {
     }
     const label = { pending: 'تم استلام طلبك', preparing: 'طلبك قيد التحضير', ready: 'طلبك جاهز' }[st.status] || '';
     bar.textContent = '';
-    const h = document.createElement('div'); h.style.fontWeight = '800'; h.textContent = label + ' — طاولة ' + Number(st.table);
+    const h = document.createElement('div'); h.style.fontWeight = '800'; h.textContent = (stExt && st.dispatched ? t('ot_c_on_way') : label) + ' — ' + (stExt ? otName(st.order_type) + ' #' + Number(st.order_no || 0) : 'طاولة ' + Number(st.table));
     const list = document.createElement('div'); list.style.cssText = 'color:var(--text-secondary);';
     list.textContent = (st.items || []).map(i => Number(i.quantity) + ' × ' + String(i.name || '')).join('، ');
     const hint = document.createElement('div'); hint.style.cssText = 'margin-top:6px;font-weight:700;';
@@ -4066,7 +4105,8 @@ async function refreshCustomerOrder() {
 function openAddItemsSheet(orderId, tableId) {
     if (!hasPermission('create_orders')) { showToast(t('error_permission'), 'error'); return; }
     const table = tables.find(x => x.id === tableId);
-    document.getElementById('tableSheetTitle').textContent = 'إضافة أصناف — ' + t('table') + ' ' + (table ? Number(table.number) : '');
+    const _eo = tableId ? null : orders[orderId];
+    document.getElementById('tableSheetTitle').textContent = 'إضافة أصناف — ' + (_eo ? orderLabel(_eo) : t('table') + ' ' + (table ? Number(table.number) : ''));
     const body = document.getElementById('tableSheetBody');
     body.innerHTML = `<div class="section-title">${t('menu')}</div>
                         <div class="menu-quick-add" id="menuItemsForTable">
@@ -4075,7 +4115,7 @@ function openAddItemsSheet(orderId, tableId) {
                         <div id="tableOrderItems"></div>
                         <div style="display:flex;gap:8px;margin-top:12px;">
                             <button class="btn btn-primary" style="flex:1;" onclick="submitAddItems('${safeId(orderId)}')"><i class="fa-solid fa-check"></i> تأكيد الإضافة</button>
-                            <button class="btn btn-ghost" style="flex:1;" onclick="_orderItems = []; openTableSheet('${safeId(tableId)}')">${t('back')}</button>
+                            <button class="btn btn-ghost" style="flex:1;" onclick="_orderItems = []; ${tableId ? `openTableSheet('${safeId(tableId)}')` : `openExtOrderSheet('${safeId(orderId)}')`}">${t('back')}</button>
                         </div>
                         <div class="error-text" id="tableSheetError"></div>`;
     const box = document.getElementById('menuItemsForTable');
@@ -4631,4 +4671,613 @@ Object.assign(translations.en, {
     logo_auto_fit: 'Size is adjusted automatically: empty margins are trimmed and the image is never cropped.',
     brand_primary: 'Primary color', brand_secondary: 'Secondary color', brand_accent: 'Accent color',
     brand_reset: 'Reset to logo colors', brand_font_missing: 'This font file was not found on the site. Make sure vendor/fonts was uploaded, then hard-refresh (Ctrl+Shift+R).', brand_font: 'Font', brand_sync_fail: 'Brand saved on this device only; uploading to the server failed (did you run brand.sql?)'
+});
+
+
+// ============================================================
+// EXTERNAL ORDERS — تيك أواي + ديليفري
+// (الصالة ما اتغيرتش؛ ده نوع طلب جديد من غير ترابيزة)
+// ============================================================
+const OT_ICON = { takeaway: 'fa-bag-shopping', delivery: 'fa-motorcycle', dine_in: 'fa-chair' };
+let _extDraft = null;            // أوردر خارجي بيتكتب دلوقتي { type }
+let deliveryZones = [], deliveryDrivers = [];
+
+function otConfig(type) { return ((business && business.order_types) || {})[type] || {}; }
+function otEnabled(type) { return otConfig(type).enabled === true; }
+function otName(type) { return t(type === 'takeaway' ? 'ot_takeaway' : type === 'delivery' ? 'ot_delivery' : 'ot_dinein'); }
+function orderTypeOf(o) { return (o && o.order_type) || 'dine_in'; }
+function isExt(o) { return orderTypeOf(o) !== 'dine_in'; }
+function orderLabel(o) {
+    if (!o) return '?';
+    if (!isExt(o)) return t('table') + ' ' + getTableLabel(o.table_id);
+    return otName(o.order_type) + ' #' + (o.order_no || '?');
+}
+function otRates(type) {
+    if (!type || type === 'dine_in') return { svc: serviceFeePercent, vat: vatPercent };
+    const c = otConfig(type), num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
+    return { svc: num(c.service) ?? serviceFeePercent, vat: num(c.vat) ?? vatPercent };
+}
+// إجمالي أوردر لسه ما اتدفعش (السيرفر بيحسب الرقم النهائي وقت الدفع بنفس المعادلة)
+function calcTotals(o) {
+    const type = orderTypeOf(o), r = otRates(type);
+    const sub = Number(o.subtotal || o.total || 0);
+    const svc = sub * r.svc / 100, vat = (sub + svc) * r.vat / 100;
+    const fee = type === 'delivery' ? Number(o.delivery_fee || 0) : 0;
+    return { sub, svc, vat, fee, total: sub + svc + vat + fee, r };
+}
+const _row = (label, val, strong) => `<div style="display:flex;justify-content:space-between;padding:${strong ? '6px 0 0 0' : '3px 0'};${strong ? 'border-top:2px solid var(--border);font-weight:700;font-size:16px;color:var(--text-primary);' : 'font-size:13px;color:var(--text-secondary);'}"><span>${label}</span><span${strong ? ' style="color:var(--primary-dark);"' : ''}>${money(val)}</span></div>`;
+
+async function loadDeliveryRefs() {
+    if (!supabaseClient || !business) return;
+    try {
+        const [z, d] = await Promise.all([
+            supabaseClient.from('delivery_zones').select('*').eq('business_id', business.id).order('sort_order').order('name'),
+            supabaseClient.from('delivery_drivers').select('*').eq('business_id', business.id).order('name')
+        ]);
+        if (!z.error) deliveryZones = z.data || [];
+        if (!d.error) deliveryDrivers = d.data || [];
+    } catch (e) { /* الجداول لسه متعملتش: نفضل بقوايم فاضية */ }
+}
+
+function extErrMsg(e) {
+    const m = String((e && e.message) || '');
+    const map = { type_disabled: 'ot_e_disabled', bad_customer: 'ot_err_fields', bad_zone: 'ot_e_zone', bad_driver: 'ot_e_driver', busy: 'ot_e_busy',
+        item_unavailable: 'ot_e_item', forbidden: 'error_permission', rate_limited: 'ot_e_rate', no_driver: 'ot_e_nodriver', not_dispatched: 'ot_e_notdisp', driver_account_off: 'ot_e_acct', float_off: 'ot_e_floatoff', bad_amount: 'ot_e_amount', use_deliver_order: 'ot_e_usedeliver', bad_order: 'ot_e_bad_order', already_dispatched: 'ot_e_dispatched' };
+    for (const k in map) if (m.includes(k)) return t(map[k]);
+    return t('error_general');
+}
+
+// ---------- قايمة الأوردرات الخارجية فوق الطاولات ----------
+function extStatusBadge(o) {
+    const st = orderStatus[o.id] || o.status;
+    if (orderTypeOf(o) === 'delivery' && st === 'ready' && o.dispatched_at) return `<span class="badge badge-info">${t('ot_on_way')}</span>`;
+    const cls = { pending: 'badge-warning', preparing: 'badge-info', ready: 'badge-ready-table' }[st] || 'badge-warning';
+    const lbl = { pending: t('pending'), preparing: t('preparing'), ready: t('ready_to_serve') }[st] || st;
+    return `<span class="badge ${cls}">${escapeHtml(lbl)}</span>`;
+}
+function renderExtOrders() {
+    const grid = document.getElementById('tablesGrid');
+    if (!grid) return;
+    let bar = document.getElementById('extOrdersBar');
+    if (!bar) { bar = document.createElement('div'); bar.id = 'extOrdersBar'; grid.parentNode.insertBefore(bar, grid); }
+    const types = ['takeaway', 'delivery'].filter(otEnabled);
+    const list = Object.values(orders).filter(o => isExt(o) && !['paid', 'cancelled', 'completed'].includes(o.status))
+        .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+    if (!types.length && !list.length) { bar.innerHTML = ''; return; }
+    const canCreate = hasPermission('create_orders');
+    const custodyBtn = (otEnabled('delivery') && hasPermission('delivery_cash')) ? `<button class="btn btn-ghost btn-sm" onclick="openDriverCash()"><i class="fa-solid fa-sack-dollar"></i> ${t('ot_custody')}</button>` : '';
+    const btns = (canCreate || custodyBtn) ? `<div class="ext-actions">${canCreate ? types.map(ty => `<button class="btn btn-outline btn-sm" onclick="openExtOrderNew('${ty}')"><i class="fa-solid ${OT_ICON[ty]}"></i> ${t('ot_new')} ${otName(ty)}</button>`).join('') : ''}${custodyBtn}</div>` : '';
+    const cards = list.map(o => {
+        const c = calcTotals(o), ty = orderTypeOf(o);
+        const sub = [o.customer_name, ty === 'delivery' ? o.zone_name : null, ty === 'delivery' && o.driver_name ? '🛵 ' + o.driver_name : null].filter(Boolean).map(escapeHtml).join(' · ');
+        return `<div class="ext-card" onclick="openExtOrderSheet('${safeId(o.id)}')">
+            <div class="ext-top"><span class="ext-type"><i class="fa-solid ${OT_ICON[ty] || 'fa-bag-shopping'}"></i> ${escapeHtml(orderLabel(o))}</span>${extStatusBadge(o)}</div>
+            ${sub ? `<div class="ext-sub">${sub}</div>` : ''}
+            <div class="ext-total">${money(c.total)}</div></div>`;
+    }).join('');
+    bar.innerHTML = `<div class="section-title">${t('ot_external')}</div>${btns}<div class="ext-list">${cards || `<div class="empty" style="padding:10px;">${t('ot_none')}</div>`}</div>`;
+}
+
+// ---------- أوردر خارجي جديد ----------
+function openExtOrderNew(type) {
+    if (!hasPermission('create_orders')) { showToast(t('error_permission'), 'error'); return; }
+    if (!otEnabled(type)) return;
+    if (!requireOnline()) return;
+    _extDraft = { type };
+    window._activeTableId = null;
+    const isDel = type === 'delivery';
+    const zones = deliveryZones.filter(z => z.is_active), drivers = deliveryDrivers.filter(d => d.is_active);
+    document.getElementById('tableSheetTitle').textContent = t('ot_new') + ' ' + otName(type);
+    document.getElementById('tableSheetBody').innerHTML = `
+        <div class="section-title">${t('ot_customer')}</div>
+        <div class="field"><label>${t('ot_cust_name')}${isDel ? ' *' : ''}</label><input id="extName" maxlength="60" autocomplete="off"></div>
+        <div class="field"><label>${t('ot_cust_phone')}${isDel ? ' *' : ''}</label><input id="extPhone" type="tel" inputmode="tel" maxlength="20" dir="ltr" autocomplete="off"></div>
+        ${isDel ? `
+        <div class="field"><label>${t('ot_zone')} *</label><select id="extZone" onchange="updateExtTotals()"><option value="">${t('ot_choose_zone')}</option>${zones.map(z => `<option value="${safeId(z.id)}">${escapeHtml(z.name)} — ${money(z.fee)}</option>`).join('')}</select></div>
+        <div class="field"><label>${t('ot_address')} *</label><input id="extAddress" maxlength="200" autocomplete="off"></div>
+        <div class="field"><label>${t('ot_driver')}</label><select id="extDriver"><option value="">${t('ot_no_driver_yet')}</option>${drivers.map(d => `<option value="${safeId(d.id)}">${escapeHtml(d.name)}</option>`).join('')}</select></div>` : ''}
+        <div class="section-title">${t('menu')}</div>
+        <div class="menu-quick-add" id="menuItemsForTable">${menuItems.length === 0 ? '<div class="empty" style="padding:10px;">' + t('no_items') + '</div>' : ''}</div>
+        <div id="tableOrderItems"></div>
+        <div id="extTotals" style="background:var(--bg-input);border-radius:var(--radius-sm);padding:10px 14px;margin:8px 0;"></div>
+        <div style="display:flex;gap:8px;margin-top:12px;">
+            <button class="btn btn-primary" style="flex:1;" id="extCreateBtn" onclick="createExtOrder()"><i class="fa-solid fa-check"></i> ${t('confirm_order')}</button>
+            <button class="btn btn-ghost" style="flex:1;" onclick="closeSheet('tableOverlay')">${t('cancel')}</button>
+        </div>
+        <div class="error-text" id="tableSheetError"></div>`;
+    const box = document.getElementById('menuItemsForTable');
+    menuItems.forEach(item => {
+        const btn = document.createElement('button');
+        btn.className = 'btn btn-outline btn-sm';
+        btn.textContent = item.name + ' ' + money(item.price);
+        if (item.is_available === false) { btn.disabled = true; btn.style.opacity = '0.5'; btn.textContent += ' — ' + t('ot_unavailable'); }
+        btn.onclick = () => addItemToOrder(item);
+        box.appendChild(btn);
+    });
+    _orderItems = [];
+    renderTableOrderItems();
+    openSheet('tableOverlay');
+}
+function updateExtTotals() {
+    const el = document.getElementById('extTotals');
+    if (!el || !_extDraft) return;
+    const type = _extDraft.type, r = otRates(type);
+    const sub = _orderItems.reduce((s, i) => s + i.total, 0), svc = sub * r.svc / 100, vat = (sub + svc) * r.vat / 100;
+    let fee = 0;
+    if (type === 'delivery') { const z = deliveryZones.find(x => x.id === (document.getElementById('extZone') || {}).value); fee = z ? Number(z.fee) : 0; }
+    el.innerHTML = _row(t('subtotal'), sub) + _row(`${t('service_fee')} (${r.svc}%)`, svc) + _row(`${t('vat')} (${r.vat}%)`, vat)
+        + (type === 'delivery' ? _row(t('ot_delivery_fee'), fee) : '') + _row(t('total'), sub + svc + vat + fee, true);
+}
+async function createExtOrder() {
+    const d = _extDraft; if (!d) return;
+    const err = document.getElementById('tableSheetError'); err.textContent = '';
+    if (_orderItems.length === 0) { err.textContent = t('error_no_items'); return; }
+    if (!requireOnline()) return;
+    const v = id => ((document.getElementById(id) || {}).value || '').trim();
+    const cust = { name: v('extName'), phone: v('extPhone') };
+    if (d.type === 'delivery') {
+        cust.address = v('extAddress'); cust.zone = v('extZone');
+        if (!cust.name || cust.phone.replace(/\D/g, '').length < 7 || !cust.address || !cust.zone) { err.textContent = t('ot_err_fields'); return; }
+    }
+    const btn = document.getElementById('extCreateBtn'); if (btn) btn.disabled = true;
+    try {
+        const id = await rpc('staff_create_order_x', {
+            p_type: d.type, p_cust: cust, p_driver: v('extDriver') || null,
+            p_id: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : null,
+            p_items: _orderItems.map(i => ({ id: i.menu_item_id, quantity: i.quantity, note: sanitizeNote(i.note) }))
+        });
+        orderStatus[id] = 'pending'; _orderItems = []; _extDraft = null;
+        closeSheet('tableOverlay');
+        showToast(t('order_created'), 'success');
+        await loadActiveOrders();
+        renderTables(); renderKitchenOrders(); renderDashboard();
+    } catch (e) { err.textContent = extErrMsg(e); if (btn) btn.disabled = false; }
+}
+
+// ---------- تفاصيل أوردر خارجي ----------
+function openExtOrderSheet(orderId) {
+    const o = orders[orderId] || Object.values(orders).find(x => x.id === orderId);
+    if (!o) return;
+    _extDraft = null; window._activeTableId = null;
+    const type = orderTypeOf(o), status = orderStatus[o.id] || o.status || 'pending';
+    const isReady = status === 'ready', isPaid = status === 'paid', isDel = type === 'delivery', dispatched = !!o.dispatched_at;
+    const c = calcTotals(o), oid = safeId(o.id);
+    const isCashier = currentUser?.role === 'cashier' || currentUser?.type === 'owner' || hasPermission('payment');
+    const canOps = isCashier || hasPermission('create_orders') || currentUser?.role === 'admin';
+
+    let btns = '';
+    if (!isPaid && hasPermission('create_orders')) btns += `<button class="btn btn-outline" style="flex:1;" onclick="openAddItemsSheet('${oid}', null)"><i class="fa-solid fa-plus"></i> ${t('ot_add_items')}</button>`;
+    if (status === 'pending') {
+        btns += (currentUser?.role === 'chef' || currentUser?.type === 'owner' || hasPermission('orders'))
+            ? `<button class="btn btn-primary" style="flex:1;" onclick="startPreparing('${oid}')"><i class="fa-solid fa-utensils"></i> ${t('start_preparing')}</button>`
+            : `<button class="btn btn-ghost" style="flex:1;" disabled><i class="fa-solid fa-clock"></i> ${t('pending')}</button>`;
+    }
+    if (isDel && isReady && !dispatched && canOps) {
+        btns += o.driver_id
+            ? `<button class="btn btn-success" style="flex:1;" onclick="dispatchUI('${oid}')"><i class="fa-solid fa-motorcycle"></i> ${t('ot_dispatch')}</button>`
+            : `<button class="btn btn-ghost" style="flex:1;" disabled><i class="fa-solid fa-motorcycle"></i> ${t('ot_pick_driver_first')}</button>`;
+    }
+    if (isReady && !isPaid && isCashier) {
+        if (hasPermission('print_receipt')) btns += `<button class="btn btn-success" style="flex:1;" onclick="printReceipt('${oid}')"><i class="fa-solid fa-print"></i> ${t('print_receipt')}</button>`;
+        if (!isDel) btns += `<button class="btn btn-primary" style="flex:1;" onclick="showPaymentSheet('${oid}')"><i class="fa-solid fa-credit-card"></i> ${t('payment')}</button>`;
+    }
+    if (isDel && isReady && dispatched && !isPaid && isCashier) btns += `<button class="btn btn-primary" style="flex:1;" onclick="showDeliveryPaymentSheet('${oid}')"><i class="fa-solid fa-circle-check"></i> ${t('ot_delivered')}</button>`;
+    const statusBadge = extStatusBadge(o);
+    const phone = String(o.customer_phone || '').replace(/[^0-9+]/g, '');
+    const info = (o.customer_name || phone || o.delivery_address) ? `<div style="background:var(--bg-input);border-radius:var(--radius-sm);padding:10px 14px;margin:8px 0;font-size:14px;line-height:1.8;">
+        ${o.customer_name ? `<div><i class="fa-solid fa-user"></i> ${escapeHtml(o.customer_name)}</div>` : ''}
+        ${phone ? `<div dir="ltr" style="text-align:right;"><i class="fa-solid fa-phone"></i> <a href="tel:${phone}" style="color:inherit;">${escapeHtml(phone)}</a></div>` : ''}
+        ${isDel && o.zone_name ? `<div><i class="fa-solid fa-location-dot"></i> ${escapeHtml(o.zone_name)}</div>` : ''}
+        ${isDel && o.delivery_address ? `<div style="color:var(--text-secondary);">${escapeHtml(o.delivery_address)}</div>` : ''}</div>` : '';
+    const driverBox = isDel ? (!isPaid && !dispatched && canOps ? `<div class="field" style="margin:8px 0;"><label>${t('ot_driver')}</label>
+        <div style="display:flex;gap:8px;"><select id="extAssignDriver" style="flex:1;"><option value="">${t('ot_no_driver_yet')}</option>${deliveryDrivers.filter(d => d.is_active || d.id === o.driver_id).map(d => `<option value="${safeId(d.id)}" ${d.id === o.driver_id ? 'selected' : ''}>${escapeHtml(d.name)}</option>`).join('')}</select>
+        <button class="btn btn-outline btn-sm" onclick="assignDriverUI('${oid}')">${t('ot_assign')}</button></div></div>`
+        : (o.driver_name ? `<div style="margin:8px 0;font-size:14px;"><i class="fa-solid fa-motorcycle"></i> ${t('ot_driver')}: <b>${escapeHtml(o.driver_name)}</b></div>` : '')) : '';
+
+    document.getElementById('tableSheetTitle').textContent = orderLabel(o);
+    document.getElementById('tableSheetBody').innerHTML = `
+        <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+            <span class="badge badge-gold"><i class="fa-solid ${OT_ICON[type]}"></i> ${escapeHtml(orderLabel(o))}</span>${statusBadge}
+        </div>
+        ${info}${driverBox}
+        <div id="orderItemsList"><div class="empty" style="padding:10px;">${t('loading')}</div></div>
+        <div style="background:var(--bg-input);border-radius:var(--radius-sm);padding:10px 14px;margin:8px 0;">
+            ${_row(t('subtotal'), c.sub)}${_row(`${t('service_fee')} (${c.r.svc}%)`, c.svc)}${_row(`${t('vat')} (${c.r.vat}%)`, c.vat)}
+            ${isDel ? _row(t('ot_delivery_fee'), c.fee) : ''}${_row(t('total'), c.total, true)}
+        </div>
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">${btns}<button class="btn btn-ghost" style="flex:1;" onclick="closeSheet('tableOverlay')">${t('back')}</button></div>
+        <div class="error-text" id="tableSheetError"></div>`;
+    loadOrderItems(o.id);
+    openSheet('tableOverlay');
+}
+async function assignDriverUI(orderId) {
+    const sel = document.getElementById('extAssignDriver'), err = document.getElementById('tableSheetError');
+    try {
+        await rpc('assign_driver', { p_order: orderId, p_driver: sel && sel.value ? sel.value : null });
+        await loadActiveOrders(); renderTables();
+        showToast(t('ot_driver_saved'), 'success'); openExtOrderSheet(orderId);
+    } catch (e) { if (err) err.textContent = extErrMsg(e); }
+}
+async function dispatchUI(orderId) {
+    const err = document.getElementById('tableSheetError');
+    try {
+        await rpc('dispatch_delivery', { p_order: orderId });
+        await loadActiveOrders(); renderTables();
+        showToast(t('ot_dispatched'), 'success'); openExtOrderSheet(orderId);
+    } catch (e) { if (err) err.textContent = extErrMsg(e); }
+}
+
+// ---------- الإعدادات: أنواع الطلب + مناطق التوصيل + السواقين ----------
+function otSettingsHtml() {
+    const blk = (type, p) => {
+        const c = otConfig(type), v = x => (typeof x === 'number' ? x : '');
+        return `<div class="section-title"><i class="fa-solid ${OT_ICON[type]}"></i> ${otName(type)}</div>
+            <label class="ot-check"><input type="checkbox" id="ot${p}Enabled" ${c.enabled ? 'checked' : ''}> <span>${t('ot_enable')}</span></label>
+            <label class="ot-check"><input type="checkbox" id="ot${p}Online" ${c.online ? 'checked' : ''}> <span>${t('ot_online')}</span></label>
+            <div class="ot-rates">
+                <div class="field"><label>${t('service_fee')} %</label><input type="number" inputmode="decimal" min="0" max="100" step="0.5" id="ot${p}Svc" value="${v(c.service)}" placeholder="${serviceFeePercent}"></div>
+                <div class="field"><label>${t('vat')} %</label><input type="number" inputmode="decimal" min="0" max="100" step="0.5" id="ot${p}Vat" value="${v(c.vat)}" placeholder="${vatPercent}"></div>
+            </div>`;
+    };
+    const dc = otConfig('delivery');
+    const opt = (id, on, label, infoKey) => `<div class="ot-opt"><label class="ot-check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> <span>${label}</span></label>
+        <button type="button" class="info-btn" aria-label="info" onclick="toggleOtInfo('${infoKey}')">i</button></div>
+        <div class="ot-info" id="otInfo_${infoKey}" hidden>${t('ot_info_' + infoKey)}</div>`;
+    const dlOpts = `<div class="section-title" style="margin-top:10px;"><i class="fa-solid fa-sack-dollar"></i> ${t('ot_cash_opts')}</div>
+        ${opt('otDlFloat', dc.float, t('ot_opt_float'), 'float')}
+        ${opt('otDlAcct', dc.driver_account, t('ot_opt_acct'), 'acct')}
+        ${opt('otDlSettleW', dc.settle_wardiya, t('ot_opt_settle'), 'settle')}`;
+    return `${blk('takeaway', 'Tk')}${blk('delivery', 'Dl')}${dlOpts}
+        <div class="hint-text" style="font-size:12px;color:var(--text-muted);margin:6px 0;">${t('ot_rates_hint')}</div>
+        <button class="btn btn-primary btn-sm btn-block" onclick="saveOrderTypes()"><i class="fa-solid fa-check"></i> ${t('ot_save')}</button>
+        <div class="section-title" style="margin-top:16px;"><i class="fa-solid fa-location-dot"></i> ${t('ot_zones')}</div>
+        <button class="btn btn-primary btn-sm" onclick="openZoneSheet()"><i class="fa-solid fa-plus"></i> ${t('add')}</button>
+        <div class="panel" id="otZonesList"></div>
+        <div class="section-title" style="margin-top:16px;"><i class="fa-solid fa-motorcycle"></i> ${t('ot_drivers')}</div>
+        <button class="btn btn-primary btn-sm" onclick="openDriverSheet()"><i class="fa-solid fa-plus"></i> ${t('add')}</button>
+        <div class="panel" id="otDriversList"></div>`;
+}
+function renderOtLists() {
+    const z = document.getElementById('otZonesList'), d = document.getElementById('otDriversList');
+    if (z) z.innerHTML = deliveryZones.length ? deliveryZones.map(x => `<div class="list-row" style="cursor:pointer;" onclick="openZoneSheet('${safeId(x.id)}')">
+        <div class="row-title">${escapeHtml(x.name)} ${x.is_active ? '' : `<span class="badge badge-inactive">${t('ot_inactive')}</span>`}</div><div class="row-value mono">${money(x.fee)}</div></div>`).join('')
+        : `<div class="empty" style="padding:10px;">${t('ot_no_zones')}</div>`;
+    if (d) d.innerHTML = deliveryDrivers.length ? deliveryDrivers.map(x => `<div class="list-row" style="cursor:pointer;" onclick="openDriverSheet('${safeId(x.id)}')">
+        <div class="row-title">${escapeHtml(x.name)} ${x.is_active ? '' : `<span class="badge badge-inactive">${t('ot_inactive')}</span>`}</div><div class="row-value mono" dir="ltr">${escapeHtml(x.phone || '')}</div></div>`).join('')
+        : `<div class="empty" style="padding:10px;">${t('ot_no_drivers')}</div>`;
+}
+async function saveOrderTypes() {
+    if (!requireOnline()) return;
+    const num = id => { const s = document.getElementById(id).value.trim(); if (s === '') return null; const n = Number(s); return isFinite(n) ? n : NaN; };
+    const cfg = {};
+    for (const [type, p] of [['takeaway', 'Tk'], ['delivery', 'Dl']]) {
+        const svc = num('ot' + p + 'Svc'), vat = num('ot' + p + 'Vat');
+        if ([svc, vat].some(x => x !== null && (isNaN(x) || x < 0 || x > 100))) { showToast(t('ot_err_rate'), 'error'); return; }
+        cfg[type] = { enabled: document.getElementById('ot' + p + 'Enabled').checked, online: document.getElementById('ot' + p + 'Online').checked, service: svc, vat: vat };
+        if (type === 'delivery') Object.assign(cfg[type], { float: document.getElementById('otDlFloat').checked, driver_account: document.getElementById('otDlAcct').checked, settle_wardiya: document.getElementById('otDlSettleW').checked });
+    }
+    try {
+        business.order_types = await rpc('save_order_types', { p_cfg: cfg });
+        showToast(t('ot_saved'), 'success');
+        renderTables(); renderSettings();
+    } catch (e) { showToast(extErrMsg(e), 'error'); }
+}
+let _zoneEditId = null, _driverEditId = null;
+function openZoneSheet(id) {
+    _zoneEditId = id || null;
+    const z = deliveryZones.find(x => x.id === id) || {};
+    document.getElementById('zoneName').value = z.name || '';
+    document.getElementById('zoneFee').value = z.fee ?? '';
+    document.getElementById('zoneActive').checked = z.is_active !== false;
+    document.getElementById('zoneDeleteBtn').style.display = id ? 'block' : 'none';
+    document.getElementById('zoneError').textContent = '';
+    openSheet('zoneOverlay');
+}
+async function saveZone() {
+    if (!requireOnline()) return;
+    const err = document.getElementById('zoneError'), name = document.getElementById('zoneName').value.trim().slice(0, 60);
+    const fee = Number(document.getElementById('zoneFee').value);
+    if (!name || !isFinite(fee) || fee < 0 || fee > 100000 || document.getElementById('zoneFee').value === '') { err.textContent = t('ot_err_zone'); return; }
+    const row = { name, fee, is_active: document.getElementById('zoneActive').checked };
+    const q = _zoneEditId ? supabaseClient.from('delivery_zones').update(row).eq('id', _zoneEditId) : supabaseClient.from('delivery_zones').insert({ ...row, business_id: business.id });
+    const { error } = await q;
+    if (error) { err.textContent = t('error_general'); return; }
+    closeSheet('zoneOverlay'); await loadDeliveryRefs(); renderOtLists();
+}
+async function deleteZone() {
+    if (!_zoneEditId || !requireOnline() || !confirm(t('ot_confirm_delete'))) return;
+    const { error } = await supabaseClient.from('delivery_zones').delete().eq('id', _zoneEditId);
+    if (error) { document.getElementById('zoneError').textContent = t('error_general'); return; }
+    closeSheet('zoneOverlay'); await loadDeliveryRefs(); renderOtLists();
+}
+function openDriverSheet(id) {
+    _driverEditId = id || null;
+    const d = deliveryDrivers.find(x => x.id === id) || {};
+    document.getElementById('driverName').value = d.name || '';
+    document.getElementById('driverPhone').value = d.phone || '';
+    document.getElementById('driverActive').checked = d.is_active !== false;
+    document.getElementById('driverDeleteBtn').style.display = id ? 'block' : 'none';
+    document.getElementById('driverError').textContent = '';
+    openSheet('driverOverlay');
+}
+async function saveDriver() {
+    if (!requireOnline()) return;
+    const err = document.getElementById('driverError'), name = document.getElementById('driverName').value.trim().slice(0, 60);
+    const phone = document.getElementById('driverPhone').value.replace(/[^0-9+]/g, '').slice(0, 20);
+    if (!name) { err.textContent = t('ot_err_driver'); return; }
+    const row = { name, phone: phone || null, is_active: document.getElementById('driverActive').checked };
+    const q = _driverEditId ? supabaseClient.from('delivery_drivers').update(row).eq('id', _driverEditId) : supabaseClient.from('delivery_drivers').insert({ ...row, business_id: business.id });
+    const { error } = await q;
+    if (error) { err.textContent = t('error_general'); return; }
+    closeSheet('driverOverlay'); await loadDeliveryRefs(); renderOtLists();
+}
+async function deleteDriver() {
+    if (!_driverEditId || !requireOnline() || !confirm(t('ot_confirm_delete'))) return;
+    const { error } = await supabaseClient.from('delivery_drivers').delete().eq('id', _driverEditId);
+    if (error) { document.getElementById('driverError').textContent = t('error_general'); return; }
+    closeSheet('driverOverlay'); await loadDeliveryRefs(); renderOtLists();
+}
+
+// ---------- تقسيم الشيفت (صالة / تيك أواي / ديليفري) ----------
+function breakdownHtml(b) {
+    if (!b || !b.types) return '';
+    const types = ['dine_in', 'takeaway', 'delivery'].filter(k => b.types[k] || (k !== 'dine_in' && otEnabled(k)));
+    if (!types.length) return '';
+    const row = (l, v, strong) => `<div class="list-row"><div class="row-title"${strong ? ' style="font-weight:800;"' : ''}>${l}</div><div class="row-value mono"${strong ? ' style="font-weight:800;"' : ''}>${v}</div></div>`;
+    const cards = types.map(k => {
+        const x = b.types[k] || {};
+        return `<div class="card" style="margin-top:8px;"><div class="section-title"><i class="fa-solid ${OT_ICON[k]}"></i> ${otName(k)}</div>
+            ${row(t('ot_orders_count'), Number(x.orders || 0))}${row(t('subtotal'), money(x.subtotal || 0))}${row(t('ot_taxes'), money(x.taxes || 0))}
+            ${k === 'delivery' ? row(t('ot_delivery_fees'), money(x.fees || 0)) : ''}${row(t('total'), money(x.total || 0), true)}</div>`;
+    }).join('');
+    const drivers = (b.drivers || []).length ? `<div class="card" style="margin-top:8px;"><div class="section-title"><i class="fa-solid fa-motorcycle"></i> ${t('ot_drivers')}</div>
+        ${b.drivers.map(d => row(escapeHtml(d.name) + ` <span style="color:var(--text-muted);font-weight:400;">· ${Number(d.orders)} ${t('ot_orders_short')}</span>`, money(d.total) + ` <span style="color:var(--text-muted);font-weight:400;">(${t('ot_fees_short')} ${money(d.fees)})</span>`)).join('')}</div>` : '';
+    const cu = b.custody;
+    let custody = '';
+    if (cu && (Number(cu.confirmed_total) || Number(cu.pending_cash) || Number(cu.pending_electronic) || (cu.settlements || []).length)) {
+        const pend = Number(cu.pending_cash || 0) + Number(cu.pending_electronic || 0);
+        custody = `<div class="card" style="margin-top:8px;"><div class="section-title"><i class="fa-solid fa-sack-dollar"></i> ${t('ot_custody')}</div>
+            ${row(t('ot_confirmed_cash'), `<span style="color:var(--success);">${money(cu.confirmed_cash || 0)}</span>`)}
+            ${Number(cu.confirmed_total) !== Number(cu.confirmed_cash) ? row(t('ot_confirmed_elec'), money(Number(cu.confirmed_total || 0) - Number(cu.confirmed_cash || 0))) : ''}
+            ${row(t('ot_diff'), `<span style="color:${Number(cu.difference) < 0 ? 'var(--danger)' : 'inherit'};">${money(cu.difference || 0)}</span>`)}
+            ${pend > 0 ? `<div class="ot-warn"><i class="fa-solid fa-triangle-exclamation"></i> ${t('ot_pending_warn')} <b>${money(pend)}</b></div>` : ''}
+            ${(cu.settlements || []).map(x => row(escapeHtml(x.driver) + ` <span style="color:var(--text-muted);font-weight:400;">· ${escapeHtml(x.by || '')}</span>`, `${money(Number(x.counted_cash) + Number(x.counted_electronic))} <span style="color:${Number(x.difference) < 0 ? 'var(--danger)' : 'var(--text-muted)'};font-weight:400;">(${Number(x.difference) > 0 ? '+' : ''}${money(x.difference)})</span>`)).join('')}</div>`;
+    }
+    return `<div class="section-title" style="margin-top:12px;">${t('ot_shift_breakdown')}</div>${cards}${drivers}${custody}`;
+}
+
+// ---------- صفحة العميل: اختيار نوع الطلب ----------
+let customerTypes = {}, customerZones = [], customerOrderType = 'dine_in';
+function customerRates() {
+    const c = customerTypes[customerOrderType];
+    if (customerOrderType === 'dine_in' || !c) return { svc: serviceFeePercent, vat: vatPercent };
+    return { svc: Number(c.svc ?? serviceFeePercent), vat: Number(c.vat ?? vatPercent) };
+}
+function customerDeliveryFee() {
+    if (customerOrderType !== 'delivery') return 0;
+    const z = customerZones.find(x => x.id === (document.getElementById('custZone') || {}).value);
+    return z ? Number(z.fee) : 0;
+}
+function renderCustomerTypes() {
+    const box = document.getElementById('customerTypeBox'), seg = document.getElementById('customerTypeSeg');
+    if (!box || !seg) return;
+    const avail = ['dine_in'].concat(['takeaway', 'delivery'].filter(k => customerTypes[k] && customerTypes[k].online));
+    if (avail.length < 2 || customerOpenOrder) { box.style.display = 'none'; if (customerOpenOrder) return; setCustomerType('dine_in'); return; }
+    if (!avail.includes(customerOrderType)) customerOrderType = 'dine_in';
+    box.style.display = 'block';
+    seg.innerHTML = avail.map(k => `<button type="button" class="seg-btn ${k === customerOrderType ? 'active' : ''}" onclick="setCustomerType('${k}')"><i class="fa-solid ${OT_ICON[k]}"></i> ${k === 'dine_in' ? t('ot_from_table') : otName(k)}</button>`).join('');
+    const zs = document.getElementById('custZone');
+    if (zs) zs.innerHTML = `<option value="">${t('ot_choose_zone')}</option>` + customerZones.map(z => `<option value="${safeId(z.id)}">${escapeHtml(z.name)} — ${money(z.fee)}</option>`).join('');
+    setCustomerType(customerOrderType);
+}
+function setCustomerType(type) {
+    customerOrderType = type;
+    const ext = type !== 'dine_in';
+    const tb = document.getElementById('customerTableSelect'); if (tb && tb.parentNode) tb.parentNode.style.display = (ext && !customerOpenOrder) ? 'none' : '';
+    const f = document.getElementById('customerExtFields'); if (f) f.style.display = (ext && !customerOpenOrder) ? 'block' : 'none';
+    const df = document.getElementById('custDeliveryFields'); if (df) df.style.display = type === 'delivery' ? 'block' : 'none';
+    document.querySelectorAll('#customerTypeSeg .seg-btn').forEach((b, i) => b.classList.toggle('active', b.getAttribute('onclick').includes("'" + type + "'")));
+    updateCustomerCartUI();
+}
+
+// ---------- ترجمات ----------
+Object.assign(translations.ar, {
+    ot_title: 'التيك أواي والتوصيل', ot_takeaway: 'تيك أواي', ot_delivery: 'توصيل', ot_dinein: 'صالة', ot_external: 'طلبات التيك أواي والتوصيل',
+    ot_new: 'طلب', ot_none: 'مفيش طلبات خارجية دلوقتي', ot_customer: 'بيانات العميل', ot_cust_name: 'اسم العميل', ot_cust_phone: 'رقم الموبايل',
+    ot_zone: 'المنطقة', ot_choose_zone: '-- اختر المنطقة --', ot_address: 'العنوان بالتفصيل', ot_driver: 'السواق', ot_no_driver_yet: 'لسه من غير سواق',
+    ot_delivery_fee: 'رسوم التوصيل', ot_add_items: 'إضافة أصناف', ot_dispatch: 'خرج للتوصيل', ot_pick_driver_first: 'اختار سواق الأول', ot_on_way: 'في الطريق',
+    ot_assign: 'تعيين', ot_driver_saved: 'تم حفظ السواق', ot_dispatched: 'الأوردر خرج للتوصيل', ot_unavailable: 'غير متوفر',
+    ot_enable: 'تفعيل النوع ده', ot_online: 'السماح للعميل يطلب أونلاين من صفحة المنيو', ot_rates_hint: 'سيب خانة الخدمة أو الضريبة فاضية عشان تبقى زي نسب الصالة.',
+    ot_save: 'حفظ الإعدادات', ot_saved: 'تم حفظ الإعدادات', ot_zones: 'مناطق التوصيل', ot_drivers: 'سواقين التوصيل', ot_inactive: 'متوقف',
+    ot_no_zones: 'لسه ما أضفتش مناطق', ot_no_drivers: 'لسه ما أضفتش سواقين', ot_zone_add: 'منطقة توصيل', ot_zone_name: 'اسم المنطقة', ot_zone_fee: 'رسوم التوصيل',
+    ot_driver_add: 'سواق توصيل', ot_driver_name: 'اسم السواق', ot_driver_phone: 'رقم الموبايل', ot_active: 'شغّال', ot_delete: 'حذف', ot_confirm_delete: 'متأكد من الحذف؟',
+    ot_err_rate: 'النسبة لازم تكون بين 0 و 100', ot_err_zone: 'اكتب اسم المنطقة والرسوم', ot_err_driver: 'اكتب اسم السواق',
+    ot_err_fields: 'للتوصيل لازم: اسم العميل، موبايل صحيح، منطقة، وعنوان', ot_e_disabled: 'النوع ده مقفول من الإعدادات', ot_e_zone: 'المنطقة مش متاحة، اختار منطقة تانية',
+    ot_e_driver: 'السواق مش متاح', ot_e_busy: 'المطبخ مشغول جداً دلوقتي، حاول بعد شوية', ot_e_item: 'في صنف بقى غير متوفر، امسحه وحاول تاني',
+    ot_e_rate: 'محاولات كتير، استنى شوية وحاول تاني', ot_e_nodriver: 'اختار سواق الأول', ot_e_bad_order: 'الأوردر مش في حالة تسمح بالعملية دي', ot_e_dispatched: 'الأوردر خرج بالفعل',
+    ot_shift_breakdown: 'تقسيم المبيعات حسب النوع', ot_orders_count: 'عدد الأوردرات', ot_taxes: 'الخدمة والضرايب', ot_delivery_fees: 'رسوم التوصيل',
+    ot_orders_short: 'أوردر', ot_fees_short: 'رسوم', ot_from_table: 'من الطاولة', ot_c_name: 'الاسم', ot_c_phone: 'رقم الموبايل', ot_c_address: 'العنوان بالتفصيل',
+    ot_cust_err: 'اكتب اسمك وموبايلك', ot_cust_err_del: 'اكتب اسمك وموبايلك واختار المنطقة واكتب العنوان', ot_type_label: 'نوع الطلب', ot_c_on_way: 'طلبك في الطريق'
+});
+Object.assign(translations.en, {
+    ot_title: 'Takeaway & Delivery', ot_takeaway: 'Takeaway', ot_delivery: 'Delivery', ot_dinein: 'Dine-in', ot_external: 'Takeaway & delivery orders',
+    ot_new: 'New', ot_none: 'No external orders right now', ot_customer: 'Customer details', ot_cust_name: 'Customer name', ot_cust_phone: 'Phone number',
+    ot_zone: 'Zone', ot_choose_zone: '-- Choose zone --', ot_address: 'Full address', ot_driver: 'Driver', ot_no_driver_yet: 'No driver yet',
+    ot_delivery_fee: 'Delivery fee', ot_add_items: 'Add items', ot_dispatch: 'Out for delivery', ot_pick_driver_first: 'Pick a driver first', ot_on_way: 'On the way',
+    ot_assign: 'Assign', ot_driver_saved: 'Driver saved', ot_dispatched: 'Order is out for delivery', ot_unavailable: 'Unavailable',
+    ot_enable: 'Enable this type', ot_online: 'Let customers order online from the menu page', ot_rates_hint: 'Leave service or VAT empty to use the dine-in rates.',
+    ot_save: 'Save settings', ot_saved: 'Settings saved', ot_zones: 'Delivery zones', ot_drivers: 'Delivery drivers', ot_inactive: 'Inactive',
+    ot_no_zones: 'No zones yet', ot_no_drivers: 'No drivers yet', ot_zone_add: 'Delivery zone', ot_zone_name: 'Zone name', ot_zone_fee: 'Delivery fee',
+    ot_driver_add: 'Delivery driver', ot_driver_name: 'Driver name', ot_driver_phone: 'Phone number', ot_active: 'Active', ot_delete: 'Delete', ot_confirm_delete: 'Delete this?',
+    ot_err_rate: 'Rate must be between 0 and 100', ot_err_zone: 'Enter a zone name and fee', ot_err_driver: 'Enter the driver name',
+    ot_err_fields: 'Delivery needs: customer name, valid phone, zone and address', ot_e_disabled: 'This order type is turned off in settings', ot_e_zone: 'This zone is unavailable, pick another',
+    ot_e_driver: 'This driver is unavailable', ot_e_busy: 'The kitchen is very busy right now, try again shortly', ot_e_item: 'An item became unavailable, remove it and try again',
+    ot_e_rate: 'Too many attempts, wait a moment and retry', ot_e_nodriver: 'Pick a driver first', ot_e_bad_order: 'The order is not in a state that allows this', ot_e_dispatched: 'Order already dispatched',
+    ot_shift_breakdown: 'Sales by order type', ot_orders_count: 'Orders', ot_taxes: 'Service & taxes', ot_delivery_fees: 'Delivery fees',
+    ot_orders_short: 'orders', ot_fees_short: 'fees', ot_from_table: 'At my table', ot_c_name: 'Name', ot_c_phone: 'Phone number', ot_c_address: 'Full address',
+    ot_cust_err: 'Enter your name and phone', ot_cust_err_del: 'Enter your name, phone, zone and address', ot_type_label: 'Order type', ot_c_on_way: 'Your order is on the way'
+});
+
+// ---------- ربط الدوال القديمة بالأنواع الجديدة ----------
+(function () {
+    const _rtoi = renderTableOrderItems;
+    renderTableOrderItems = function () { _rtoi.apply(this, arguments); if (_extDraft) updateExtTotals(); };
+})();
+
+// ---------- الدفع عند التسليم («تم التوصيل») ----------
+const _CASH_NAMES = ['كاش', 'نقدي', 'نقدا', 'cash'];
+function isCashMethod(pm) { return !!pm && _CASH_NAMES.includes(String(pm.name || '').trim().toLowerCase()); }
+let _dlv = null;   // { orderId, method, toDriver }
+function showDeliveryPaymentSheet(orderId) {
+    const o = Object.values(orders).find(x => x.id === orderId);
+    if (!o) return;
+    _dlv = { orderId, method: null, toDriver: false };
+    const c = calcTotals(o), canAcct = otConfig('delivery').driver_account === true;
+    document.getElementById('tableSheetBody').innerHTML = `
+        <div style="text-align:center;margin:12px 0;">
+            <div style="font-size:32px;font-weight:900;color:var(--primary-dark);">${money(c.total)}</div>
+            <div style="font-size:13px;color:var(--text-muted);">${t('total')} · ${escapeHtml(o.driver_name || '')}</div>
+        </div>
+        <div class="section-title">${t('select_payment')}</div>
+        <div class="payment-options" id="paymentOptions">
+            ${paymentMethods.map(pm => `<div class="payment-option" onclick="selectDeliveryMethod('${safeId(pm.id)}')" data-id="${safeId(pm.id)}"><i class="fa-solid ${safeIcon(pm.icon)}"></i><span>${escapeHtml(pm.name)}</span></div>`).join('')}
+        </div>
+        <div id="dlvDest" style="display:none;margin-top:10px;">
+            <div class="section-title">${t('ot_dest_title')}</div>
+            <label class="ot-check"><input type="radio" name="dlvDest" value="shop" checked onchange="_dlv.toDriver=false;updateDlvHint()"> <span>${t('ot_dest_shop')}</span></label>
+            ${canAcct ? `<label class="ot-check"><input type="radio" name="dlvDest" value="driver" onchange="_dlv.toDriver=true;updateDlvHint()"> <span>${t('ot_dest_driver')}</span></label>` : ''}
+        </div>
+        <div id="dlvHint" class="ot-info" style="display:none;margin-top:10px;"></div>
+        <div style="display:flex;gap:8px;margin-top:12px;">
+            <button class="btn btn-primary" style="flex:1;" id="confirmDlvBtn" onclick="confirmDelivery()" disabled><i class="fa-solid fa-circle-check"></i> ${t('ot_delivered')}</button>
+            <button class="btn btn-ghost" style="flex:1;" onclick="openExtOrderSheet('${safeId(orderId)}')">${t('back')}</button>
+        </div>
+        <div class="error-text" id="paymentError"></div>`;
+}
+function selectDeliveryMethod(id) {
+    if (!_dlv) return;
+    _dlv.method = id; _dlv.toDriver = false;
+    document.querySelectorAll('#paymentOptions .payment-option').forEach(el => el.classList.toggle('selected', el.dataset.id === id));
+    const pm = paymentMethods.find(x => x.id === id), cash = isCashMethod(pm);
+    const dest = document.getElementById('dlvDest');
+    dest.style.display = (!cash && otConfig('delivery').driver_account === true) ? 'block' : 'none';
+    const shop = document.querySelector('input[name="dlvDest"][value="shop"]'); if (shop) shop.checked = true;
+    document.getElementById('confirmDlvBtn').disabled = false;
+    updateDlvHint();
+}
+function updateDlvHint() {
+    if (!_dlv || !_dlv.method) return;
+    const pm = paymentMethods.find(x => x.id === _dlv.method), cash = isCashMethod(pm);
+    const h = document.getElementById('dlvHint');
+    h.style.display = 'block';
+    h.textContent = (cash || _dlv.toDriver) ? t('ot_hint_driver') : t('ot_hint_shop');
+}
+async function confirmDelivery() {
+    if (!_dlv || !_dlv.method) return;
+    if (!requireOnline()) return;
+    const btn = document.getElementById('confirmDlvBtn'), err = document.getElementById('paymentError');
+    btn.disabled = true; err.textContent = '';
+    try {
+        await rpc('deliver_order', { p_order: _dlv.orderId, p_method: _dlv.method, p_to_driver: !!_dlv.toDriver });
+        _dlv = null; closeSheet('tableOverlay');
+        showToast(t('ot_delivered_ok'), 'success');
+        await loadActiveOrders(); renderTables(); renderKitchenOrders(); renderDashboard();
+    } catch (e) { err.textContent = extErrMsg(e); btn.disabled = false; }
+}
+
+// ---------- عهدة سواقين الدليفري ----------
+let _dcData = null;
+async function openDriverCash() {
+    if (!hasPermission('delivery_cash')) { showToast(t('error_permission'), 'error'); return; }
+    if (!requireOnline()) return;
+    document.getElementById('tableSheetTitle').textContent = t('ot_custody');
+    document.getElementById('tableSheetBody').innerHTML = `<div class="empty" style="padding:14px;">${t('loading')}</div>`;
+    openSheet('tableOverlay');
+    await renderDriverCash();
+}
+async function renderDriverCash() {
+    const body = document.getElementById('tableSheetBody');
+    try { _dcData = await rpc('driver_custody_list', {}); } catch (e) { body.innerHTML = `<div class="error-text">${extErrMsg(e)}</div>`; return; }
+    const d = _dcData, list = d.drivers || [];
+    const intro = `<div class="ot-info" style="margin-bottom:10px;">${d.settle_wardiya ? t('ot_custody_note_w') : t('ot_custody_note_d')}</div>`;
+    body.innerHTML = intro + (list.length ? list.map(x => {
+        const exp = Number(x.float) + Number(x.cash) + Number(x.electronic), id = safeId(x.id);
+        return `<div class="card" style="margin-bottom:10px;"><div class="section-title"><i class="fa-solid fa-motorcycle"></i> ${escapeHtml(x.name)} ${x.active ? '' : `<span class="badge badge-inactive">${t('ot_inactive')}</span>`}</div>
+            ${Number(x.float) > 0 || d.float ? `<div class="list-row"><div class="row-title">${t('ot_float')}</div><div class="row-value mono">${money(x.float)}</div></div>` : ''}
+            <div class="list-row"><div class="row-title">${t('ot_cash_collected')} <span style="color:var(--text-muted);">· ${Number(x.orders)} ${t('ot_orders_short')}</span></div><div class="row-value mono">${money(x.cash)}</div></div>
+            ${Number(x.electronic) > 0 ? `<div class="list-row"><div class="row-title">${t('ot_elec_on_driver')}</div><div class="row-value mono">${money(x.electronic)}</div></div>` : ''}
+            <div class="list-row"><div class="row-title" style="font-weight:800;">${t('ot_expected')}</div><div class="row-value mono" style="font-weight:800;color:var(--primary-dark);">${money(exp)}</div></div>
+            <div style="display:flex;gap:8px;margin-top:8px;">
+                ${d.float && x.active ? `<button class="btn btn-outline btn-sm" style="flex:1;" onclick="dcForm('${id}','float')"><i class="fa-solid fa-coins"></i> ${t('ot_give_float')}</button>` : ''}
+                <button class="btn btn-primary btn-sm" style="flex:1;" onclick="dcForm('${id}','settle')"><i class="fa-solid fa-calculator"></i> ${t('ot_count_confirm')}</button>
+            </div><div id="dcForm_${id}"></div></div>`;
+    }).join('') : `<div class="empty" style="padding:14px;">${t('ot_no_drivers')}</div>`) +
+        `<button class="btn btn-ghost btn-block" style="margin-top:8px;" onclick="closeSheet('tableOverlay')">${t('back')}</button>`;
+}
+function dcForm(id, mode) {
+    const x = (_dcData.drivers || []).find(v => v.id === id); if (!x) return;
+    const box = document.getElementById('dcForm_' + id);
+    if (box.dataset.mode === mode) { box.innerHTML = ''; box.dataset.mode = ''; return; }
+    box.dataset.mode = mode;
+    if (mode === 'float') {
+        box.innerHTML = `<div class="field" style="margin-top:8px;"><label>${t('ot_float_amount')}</label><input type="number" inputmode="decimal" min="0" step="0.5" id="dcFloat_${id}"></div>
+            <button class="btn btn-primary btn-sm btn-block" onclick="dcGiveFloat('${id}')">${t('ot_give_float')}</button><div class="error-text" id="dcErr_${id}"></div>`;
+    } else {
+        const expC = Number(x.float) + Number(x.cash), expE = Number(x.electronic);
+        box.innerHTML = `<div style="margin-top:8px;">
+            <div class="field"><label>${t('ot_counted_cash')} (${t('ot_expected')}: ${money(expC)})</label><input type="number" inputmode="decimal" min="0" step="0.5" id="dcCash_${id}" value="${expC}"></div>
+            ${expE > 0 ? `<div class="field"><label>${t('ot_counted_elec')} (${t('ot_expected')}: ${money(expE)})</label><input type="number" inputmode="decimal" min="0" step="0.5" id="dcElec_${id}" value="${expE}"></div>` : ''}
+            <div class="field"><label>${t('ot_notes')}</label><input maxlength="200" id="dcNotes_${id}"></div>
+            <button class="btn btn-primary btn-sm btn-block" onclick="dcSettle('${id}')"><i class="fa-solid fa-check"></i> ${t('ot_count_confirm')}</button><div class="error-text" id="dcErr_${id}"></div></div>`;
+    }
+}
+async function dcGiveFloat(id) {
+    const err = document.getElementById('dcErr_' + id), v = Number(document.getElementById('dcFloat_' + id).value);
+    if (!isFinite(v) || v <= 0) { err.textContent = t('ot_e_amount'); return; }
+    try { await rpc('driver_give_float', { p_driver: id, p_amount: v }); showToast(t('ot_float_ok'), 'success'); await renderDriverCash(); }
+    catch (e) { err.textContent = extErrMsg(e); }
+}
+async function dcSettle(id) {
+    const err = document.getElementById('dcErr_' + id), num = k => { const el = document.getElementById(k + '_' + id); return el ? Number(el.value) : 0; };
+    const cash = num('dcCash'), elec = num('dcElec');
+    if (!isFinite(cash) || cash < 0 || !isFinite(elec) || elec < 0) { err.textContent = t('ot_e_amount'); return; }
+    if (!confirm(t('ot_confirm_count'))) return;
+    try {
+        const r = await rpc('driver_settle', { p_driver: id, p_cash: cash, p_electronic: elec, p_notes: ((document.getElementById('dcNotes_' + id) || {}).value || '').trim() || null });
+        const diff = Number(r.difference || 0);
+        showToast(diff === 0 ? t('ot_count_ok') : (t('ot_count_diff') + ' ' + (diff > 0 ? '+' : '') + money(diff)), diff === 0 ? 'success' : 'warning');
+        await renderDriverCash();
+    } catch (e) { err.textContent = extErrMsg(e); }
+}
+function toggleOtInfo(k) { const el = document.getElementById('otInfo_' + k); if (el) el.hidden = !el.hidden; }
+
+Object.assign(translations.ar, {
+    ot_delivered: 'تم التوصيل', ot_delivered_ok: 'تم تسجيل التوصيل والدفع', ot_dest_title: 'الفلوس اتحوّلت على حساب مين؟', ot_dest_shop: 'حساب المحل (عهدة الكاشير)', ot_dest_driver: 'حساب السواق (عهدة السواق)',
+    ot_hint_driver: 'المبلغ ده هيتسجل في عهدة السواق ويتجرد آخر اليوم.', ot_hint_shop: 'المبلغ ده دخل حساب المحل، ومش هيتسجل في عهدة السواق.',
+    ot_custody: 'عهدة السواقين', ot_float: 'فكّة البداية', ot_cash_collected: 'كاش اتحصّل', ot_elec_on_driver: 'دفع إلكتروني على حساب السواق', ot_expected: 'المتوقع',
+    ot_give_float: 'إعطاء فكّة', ot_float_amount: 'مبلغ الفكّة', ot_float_ok: 'تم تسجيل الفكّة', ot_count_confirm: 'جرد وتأكيد', ot_counted_cash: 'الكاش اللي اتسلّم', ot_counted_elec: 'الإلكتروني اللي اتحوّل للمحل',
+    ot_notes: 'ملاحظات (اختياري)', ot_confirm_count: 'تأكيد الجرد؟ مش هتقدر تعدّله بعد كده.', ot_count_ok: 'الجرد مظبوط وتم التأكيد', ot_count_diff: 'تم التأكيد، الفرق:',
+    ot_custody_note_w: 'لما تأكّد الجرد: الكاش بيتضاف على إجمالي تقفيل اليوم وعلى الكاش المتوقع في ورديتك، والفكّة اللي اتدّت من الدرج بتتخصم من وردية اللي ادّاها.',
+    ot_custody_note_d: 'لما تأكّد الجرد: الكاش بيتضاف على إجمالي تقفيل اليوم بس، من غير ما يدخل في كاش أي وردية.',
+    ot_confirmed_cash: 'كاش الدليفري المؤكد', ot_confirmed_elec: 'إلكتروني مؤكد', ot_diff: 'فرق الجرد', ot_pending_warn: 'عهدة سواقين لسه ما اتجردتش:',
+    ot_cash_opts: 'عهدة كاش الدليفري', ot_opt_float: 'السواق بياخد فكّة من الدرج', ot_opt_acct: 'السماح بالدفع الإلكتروني على حساب السواق', ot_opt_settle: 'كاش العهدة بعد الجرد يدخل وردية اللي أكّد الجرد',
+    ot_info_float: 'لو مفعّل: تقدر تدّي السواق مبلغ فكّة قبل ما يخرج (من شاشة «عهدة السواقين»). الفكّة بتتحسب على السواق وتتجرد معاه آخر اليوم مع كاش الأوردرات، وبتترجع معاه في الجرد. لو مقفول: عهدة السواق هي فلوس الأوردرات اللي وصّلها بس.',
+    ot_info_acct: 'مثال: العميل بيدفع إنستا باي. لو الخيار مقفول: الكاشير بيحدد إن الفلوس دخلت حساب المحل بس (وتبقى زي أي دفع إلكتروني عند الكاشير). لو مفعّل: بيقدر يختار «حساب السواق»، فالمبلغ بيتسجل في عهدة السواق، والسواق لازم يسلّمه (كاش أو تحويل للمحل) وقت الجرد. الكاش دايماً في عهدة السواق في الحالتين.',
+    ot_info_settle: 'الفرق بين الخيارين: ● مفعّل: الكاش اللي السواق سلّمه بيتضاف لكاش وردية اللي أكّد الجرد (لازم يكون فعلاً في درجه ويتعدّ في آخر ورديته)، والفكّة اللي اتدّت من الدرج بتتخصم من وردية اللي ادّاها. اختاره لو الكاشير هو اللي بيستلم الفلوس في درجه. ● مقفول: الكاش بيدخل على إجمالي تقفيل اليوم بس، من غير ما يأثر على كاش أي وردية. اختاره لو الفلوس بتروح للأونر أو المدير أو خزنة مش في درج الكاشير، عشان ما يظهرش عجز أو زيادة في جرد الكاشير.',
+    ot_e_notdisp: 'لازم الأوردر يكون خرج للتوصيل الأول', ot_e_acct: 'الدفع على حساب السواق مش مسموح من الإعدادات', ot_e_floatoff: 'الفكّة مقفولة من الإعدادات', ot_e_amount: 'اكتب مبلغ صحيح', ot_e_usedeliver: 'الأوردر ده بيتقفل بزرار «تم التوصيل»'
+});
+Object.assign(translations.en, {
+    ot_delivered: 'Delivered', ot_delivered_ok: 'Delivery and payment recorded', ot_dest_title: 'Which account received the money?', ot_dest_shop: 'Shop account (cashier custody)', ot_dest_driver: 'Driver account (driver custody)',
+    ot_hint_driver: 'This amount goes into the driver custody and is counted at the end of the day.', ot_hint_shop: 'This amount went to the shop account and is not part of the driver custody.',
+    ot_custody: 'Driver custody', ot_float: 'Starting float', ot_cash_collected: 'Cash collected', ot_elec_on_driver: 'Electronic on driver account', ot_expected: 'Expected',
+    ot_give_float: 'Give float', ot_float_amount: 'Float amount', ot_float_ok: 'Float recorded', ot_count_confirm: 'Count & confirm', ot_counted_cash: 'Cash handed over', ot_counted_elec: 'Electronic transferred to the shop',
+    ot_notes: 'Notes (optional)', ot_confirm_count: 'Confirm the count? It cannot be edited afterwards.', ot_count_ok: 'Count is correct and confirmed', ot_count_diff: 'Confirmed, difference:',
+    ot_custody_note_w: 'When you confirm: the cash is added to the day closing total and to the expected cash of your shift; any float given from the drawer is deducted from the shift that gave it.',
+    ot_custody_note_d: 'When you confirm: the cash is added to the day closing total only, without touching any shift cash.',
+    ot_confirmed_cash: 'Confirmed delivery cash', ot_confirmed_elec: 'Confirmed electronic', ot_diff: 'Count difference', ot_pending_warn: 'Driver custody not counted yet:',
+    ot_cash_opts: 'Delivery cash custody', ot_opt_float: 'Drivers take a float from the drawer', ot_opt_acct: 'Allow electronic payment to the driver account', ot_opt_settle: 'Confirmed custody cash enters the confirming employee shift',
+    ot_info_float: 'When on: you can give a driver a starting float before he leaves (from the "Driver custody" screen). The float is charged to the driver and counted with him at the end of the day together with the order cash, and it comes back in the count. When off: the custody is only the money of the orders he delivered.',
+    ot_info_acct: 'Example: the customer pays by InstaPay. When off: the cashier can only record the money as received on the shop account (like any electronic payment at the cashier). When on: he can pick "driver account"; the amount is then put in the driver custody and the driver must hand it over (cash or transfer to the shop) at the count. Cash always goes to the driver custody in both cases.',
+    ot_info_settle: 'The difference: ● On: the cash the driver hands over is added to the expected cash of the shift of whoever confirms the count (it must really be in his drawer and counted at the end of his shift), and any float given from the drawer is deducted from the shift that gave it. Pick it when the cashier receives the money in his drawer. ● Off: the cash only goes to the day closing total without affecting any shift cash. Pick it when the money goes to the owner, a manager or a safe outside the cashier drawer, so the cashier count shows no false shortage or surplus.',
+    ot_e_notdisp: 'The order must be out for delivery first', ot_e_acct: 'Paying to the driver account is not allowed in settings', ot_e_floatoff: 'Float is turned off in settings', ot_e_amount: 'Enter a valid amount', ot_e_usedeliver: 'This order is closed with the "Delivered" button'
 });
