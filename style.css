@@ -1561,3 +1561,30 @@ input[type="checkbox"][id^="perm"] { width: 20px !important; height: 20px; flex:
 .brand-font-sample { margin-top: 8px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-input); color: var(--text-primary); font-size: 16px; font-weight: 700; }
 #brandOptions[hidden] { display: none; }
 .brand-preview-bar { margin-top: 10px; height: 10px; border-radius: 6px; background: linear-gradient(90deg, var(--primary), var(--secondary), var(--accent)); }
+
+
+/* ============================================================
+   TAKEAWAY & DELIVERY
+   ============================================================ */
+.ext-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.ext-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.ext-card { background: var(--bg-card); border: 1px solid var(--border); border-inline-start: 4px solid var(--secondary); border-radius: var(--radius-md); padding: 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
+.ext-card:active { transform: scale(.98); }
+.ext-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.ext-type { font-weight: 800; font-size: 15px; color: var(--text-primary); }
+.ext-type i { color: var(--secondary); }
+.ext-sub { font-size: 12px; color: var(--text-secondary); }
+.ext-total { font-weight: 800; color: var(--primary-dark); font-size: 16px; }
+.ot-check { display: flex; align-items: center; gap: 8px; margin: 8px 0; cursor: pointer; font-size: 14px; color: var(--text-primary); }
+.ot-check input { width: 18px; height: 18px; accent-color: var(--primary); }
+.ot-rates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.seg { display: flex; gap: 6px; flex-wrap: wrap; }
+.seg-btn { flex: 1; min-width: 90px; padding: 10px 8px; border-radius: var(--radius-sm); border: 2px solid var(--border); background: var(--bg-input); color: var(--text-primary); font: inherit; font-weight: 700; cursor: pointer; }
+.seg-btn.active { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.customer-page .field, #customerExtFields .field { margin-bottom: 10px; }
+
+.ot-opt { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.info-btn { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--secondary); background: transparent; color: var(--secondary); font: italic 700 14px/1 serif; cursor: pointer; flex-shrink: 0; }
+.ot-info { background: var(--bg-input); border-radius: var(--radius-sm); padding: 10px 12px; font-size: 12.5px; line-height: 1.8; color: var(--text-secondary); margin: 4px 0 8px; }
+.ot-info[hidden] { display: none; }
+.ot-warn { background: rgba(245, 158, 11, .14); border: 1px solid var(--warning, #F59E0B); color: var(--text-primary); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 13px; margin: 6px 0; }
